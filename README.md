@@ -16,6 +16,19 @@ SurfaceFlinger 數據只代表系統呈現端，不等於 UE4 內部 Game Thread
 
 本專案針對 Samsung Galaxy A55 5G（SM-A5560 / Exynos 1480 / Xclipse 530）與鳴潮 Android 版本開發。開發前必須閱讀 [DEVELOPMENT_RULES.md](DEVELOPMENT_RULES.md)。
 
+
+## Shizuku UID-filtered capture prototype
+
+The `feature/shizuku-privileged-capture` branch adds an experimental capture path inside the Shizuku UserService:
+
+- The Activity resolves the installed Wuthering Waves package UID (Samsung Store package first, Global package second).
+- The Shizuku UserService verifies its process UID is shell (2000) or root (0), then reflectively probes Android's hidden `ScreenCapture` / `SurfaceControl` APIs.
+- A UID filter is mandatory. If the platform does not expose a usable `setUid(int|long)` builder method, capture fails closed; it never falls back to an unfiltered screenshot.
+- The UI's **測試 Shizuku 特權擷取** action streams HardwareBuffer frames to a diagnostic callback and counts received frames. **停止畫面擷取測試** stops the loop.
+- The backend searches both public and declared methods, which addresses one concrete reflection gap in the reference implementation. The target A55 / One UI build still needs device validation.
+
+This is a capture-path prototype, not completed frame generation. The current diagnostic callback closes received buffers; it does not feed ZeroFG or another interpolation engine. A successful capture test proves Shizuku can obtain UID-filtered buffers on that firmware, not that generated frames are being displayed or that latency is acceptable. If the backend fails, preserve the full exception in the status output and do not silently switch to MediaProjection.
+
 ## 設計方向
 
 - 移除懸浮 HUD、CPU 使用率／頻率監控、GPU 溫度顯示及 SurfaceFlinger FPS／1% Low 診斷介面。
