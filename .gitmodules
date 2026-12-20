@@ -1,0 +1,6 @@
+[submodule "lsfg-android-app"]
+	path = lsfg-android-app
+	url = https://github.com/FrankBarretta/LSFG-Android-Application
+[submodule "lsfg-vk-android"]
+	path = lsfg-vk-android
+	url = https://github.com/FrankBarretta/lsfg-vk-android
