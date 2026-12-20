@@ -1,5 +1,7 @@
 package com.example.wuwaaccelerator;
 
+import com.example.wuwaaccelerator.IScreenCaptureCallback;
+
 interface IAcceleratorService {
     boolean startMonitoring() = 1;
     boolean stopAndRestore() = 2;
