@@ -121,6 +121,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { acceleratorService?.stopScreenCapture() }
         Shizuku.removeRequestPermissionResultListener(permissionResultListener)
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
@@ -260,8 +261,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        showStatus("正在停止加速並還原原始 Game Mode…")
+        showStatus("正在停止擷取、停止加速並還原原始 Game Mode…")
         thread(name = "WuWa-Service-Stop") {
+            runCatching { remote.stopScreenCapture() }
             val restored = runCatching { remote.stopAndRestore() }.getOrDefault(false)
             val currentStatus = runCatching { remote.getStatus() }
                 .getOrElse { "無法讀取還原結果：${it.message}" }
