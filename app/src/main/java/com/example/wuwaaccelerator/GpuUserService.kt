@@ -177,7 +177,7 @@ class GpuUserService : IAcceleratorService.Stub() {
             return false
         }
         if (targetUid <= 0 || width !in 1..4096 || height !in 1..4096 || maxFps !in 1..120) {
-            screenCaptureStatus = "擷取參數無效：targetUid=$targetUid size=\${width}x$height fps=$maxFps"
+            screenCaptureStatus = "擷取參數無效：targetUid=$targetUid size=${width}x$height fps=$maxFps"
             return false
         }
         stopScreenCapture()
@@ -185,13 +185,13 @@ class GpuUserService : IAcceleratorService.Stub() {
             PrivilegedScreenCapture(width, height, targetUid)
         } catch (t: Throwable) {
             val root = t.cause ?: t
-            screenCaptureStatus = "Shizuku 特權擷取初始化失敗：\${root.javaClass.simpleName}: \${root.message}"
+            screenCaptureStatus = "Shizuku 特權擷取初始化失敗：${root.javaClass.simpleName}: ${root.message}"
             return false
         }
 
         val periodNs = 1_000_000_000L / maxFps
         screenCaptureRunning = true
-        screenCaptureStatus = "Shizuku 擷取已啟動：shell UID=$callerUid，目標 UID=$targetUid，\${width}x$height，最高 $maxFps FPS"
+        screenCaptureStatus = "Shizuku 擷取已啟動：shell UID=$callerUid，目標 UID=$targetUid，${width}x$height，最高 $maxFps FPS"
         screenCaptureThread = Thread({
             var frames = 0L
             var lastErrorAt = 0L
@@ -212,7 +212,7 @@ class GpuUserService : IAcceleratorService.Stub() {
                     }
                 } catch (t: Throwable) {
                     val root = t.cause ?: t
-                    screenCaptureStatus = "Shizuku 擷取中斷：\${root.javaClass.simpleName}: \${root.message}"
+                    screenCaptureStatus = "Shizuku 擷取中斷：${root.javaClass.simpleName}: ${root.message}"
                     runCatching { callback.onError(screenCaptureStatus) }
                     screenCaptureRunning = false
                 } finally {
