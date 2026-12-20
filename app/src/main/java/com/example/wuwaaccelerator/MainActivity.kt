@@ -32,7 +32,7 @@ class MainActivity : AppCompatActivity() {
         )
             .daemon(true)
             .processNameSuffix("accelerator")
-            .version(14)
+            .version(15)
     }
 
     private val permissionResultListener =
