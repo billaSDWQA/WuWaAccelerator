@@ -215,11 +215,12 @@ class MainActivity : AppCompatActivity() {
         val callback = object : IScreenCaptureCallback.Stub() {
             override fun onFrame(buffer: HardwareBuffer, timestampNs: Long) {
                 val count = capturedFrames.incrementAndGet()
+                val frameInfo = "${buffer.width}x${buffer.height} fmt=${buffer.format}"
                 runCatching { buffer.close() }
                 if (count == 1L || count % 30L == 0L) {
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
-                            showStatus("Shizuku 特權擷取測試中\n套件：$gamePackage\n目標 UID：$targetUid\n已收到：$count 張畫面")
+                            showStatus("Shizuku 特權擷取測試中\n套件：$gamePackage\n目標 UID：$targetUid\n已收到：$count 張\n緩衝區：$frameInfo")
                         }
                     }
                 }
