@@ -2,6 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <queries>
+        <package android:name="com.kurogame.wutheringwaves.samsung" />
+        <package android:name="com.kurogame.wutheringwaves.global" />
+    </queries>
+
 
     <application
         android:allowBackup="true"

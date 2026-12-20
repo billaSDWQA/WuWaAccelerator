@@ -3,6 +3,8 @@ package com.example.wuwaaccelerator
 import android.content.ComponentName
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.graphics.Point
+import android.hardware.HardwareBuffer
 import android.os.Bundle
 import android.os.IBinder
 import android.widget.Button
@@ -10,6 +12,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import rikka.shizuku.Shizuku
 import kotlin.concurrent.thread
+import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : AppCompatActivity() {
 
@@ -21,6 +24,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var acceleratorService: IAcceleratorService? = null
     @Volatile private var serviceBound = false
     private var bindingInProgress = false
+    private val capturedFrames = AtomicLong(0)
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(
@@ -28,7 +32,7 @@ class MainActivity : AppCompatActivity() {
         )
             .daemon(true)
             .processNameSuffix("accelerator")
-            .version(14)
+            .version(15)
     }
 
     private val permissionResultListener =
@@ -96,6 +100,8 @@ class MainActivity : AppCompatActivity() {
 
         statusView = findViewById(R.id.tv_status)
         findViewById<Button>(R.id.btn_start).setOnClickListener { connectAndStart() }
+        findViewById<Button>(R.id.btn_capture).setOnClickListener { startShizukuCaptureTest() }
+        findViewById<Button>(R.id.btn_capture_stop).setOnClickListener { stopShizukuCaptureTest() }
         findViewById<Button>(R.id.btn_stop).setOnClickListener { stopAndRestore() }
 
         Shizuku.addRequestPermissionResultListener(permissionResultListener)
@@ -115,6 +121,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { acceleratorService?.stopScreenCapture() }
         Shizuku.removeRequestPermissionResultListener(permissionResultListener)
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
@@ -187,6 +194,67 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun startShizukuCaptureTest() {
+        val remote = acceleratorService
+        if (!serviceBound || remote == null || !remote.asBinder().isBinderAlive) {
+            showStatus("Shizuku 服務尚未連線；先按啟動順滑加速完成連線")
+            connectAndStart()
+            return
+        }
+        val gamePackage = listOf("com.kurogame.wutheringwaves.samsung", "com.kurogame.wutheringwaves.global")
+            .firstOrNull { name -> runCatching { packageManager.getApplicationInfo(name, 0) }.isSuccess }
+        if (gamePackage == null) {
+            showStatus("找不到鳴潮安裝包；無法取得目標 UID")
+            return
+        }
+        val targetUid = packageManager.getApplicationInfo(gamePackage, 0).uid
+        val size = Point()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealSize(size)
+        capturedFrames.set(0)
+        val callback = object : IScreenCaptureCallback.Stub() {
+            override fun onFrame(buffer: HardwareBuffer, timestampNs: Long) {
+                val count = capturedFrames.incrementAndGet()
+                val frameInfo = "${buffer.width}x${buffer.height} fmt=${buffer.format}"
+                runCatching { buffer.close() }
+                if (count == 1L || count % 30L == 0L) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            showStatus("Shizuku 特權擷取測試中\n套件：$gamePackage\n目標 UID：$targetUid\n已收到：$count 張\n緩衝區：$frameInfo")
+                        }
+                    }
+                }
+            }
+
+            override fun onError(message: String?) {
+                runOnUiThread { showStatus("Shizuku 擷取錯誤：" + (message ?: "未知錯誤")) }
+            }
+        }
+        thread(name = "WuWa-Capture-Start") {
+            val started = runCatching {
+                remote.startScreenCapture(targetUid, size.x, size.y, 30, callback)
+            }.getOrElse {
+                runOnUiThread { showStatus("呼叫 Shizuku 擷取失敗：" + it.message) }
+                false
+            }
+            val detail = runCatching { remote.getScreenCaptureStatus() }.getOrDefault("無法讀取擷取狀態")
+            runOnUiThread { showStatus(if (started) detail else "無法啟動特權擷取：" + detail) }
+        }
+    }
+
+    private fun stopShizukuCaptureTest() {
+        val remote = acceleratorService
+        if (!serviceBound || remote == null) {
+            showStatus("Shizuku 服務尚未連線")
+            return
+        }
+        thread(name = "WuWa-Capture-Stop") {
+            runCatching { remote.stopScreenCapture() }
+            val detail = runCatching { remote.getScreenCaptureStatus() }.getOrDefault("已送出停止要求")
+            runOnUiThread { showStatus(detail) }
+        }
+    }
+
     private fun stopAndRestore() {
         val remote = acceleratorService
         if (!serviceBound || remote == null) {
@@ -194,8 +262,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        showStatus("正在停止加速並還原原始 Game Mode…")
+        showStatus("正在停止擷取、停止加速並還原原始 Game Mode…")
         thread(name = "WuWa-Service-Stop") {
+            runCatching { remote.stopScreenCapture() }
             val restored = runCatching { remote.stopAndRestore() }.getOrDefault(false)
             val currentStatus = runCatching { remote.getStatus() }
                 .getOrElse { "無法讀取還原結果：${it.message}" }
