@@ -12,6 +12,7 @@ on:
       - main
       - feature/0.8.0-gpu-telemetry
       - feature/0.9.0-sgpu-utilization
+      - feature/1.0.0-full-accelerator
   workflow_dispatch:
 
 permissions:
