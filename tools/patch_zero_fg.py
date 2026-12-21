@@ -401,8 +401,36 @@ bool initInSlotImageLayout(VkImage image) {
     g.vk.fn.vkCmdPipelineBarrier(cb,
         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,""", "Acquire the GPU post-process AHB image from foreign ownership"),
-("app/src/main/cpp/lsfg_render_loop.cpp", """    markPresentFenceArmed(g.vk, fence);
-    return g.vk.fn.vkWaitForFences(g.vk.device, 1, &fence, VK_TRUE, 500ULL * 1'000'000ULL) == VK_SUCCESS;""", """    markPresentFenceArmed(g.vk, fence);
+("app/src/main/cpp/lsfg_render_loop.cpp", """    g.vk.fn.vkCmdPipelineBarrier(cb,
+        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &barrier);
+    if (g.vk.fn.vkEndCommandBuffer(cb) != VK_SUCCESS) return false;
+    const VkSubmitInfo si{
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &cb,
+    };
+    {
+        std::lock_guard<std::mutex> qLock(g.queueMu);
+        if (g.vk.fn.vkQueueSubmit(g.vk.computeQueue, 1, &si, fence) != VK_SUCCESS) return false;
+    }
+    markPresentFenceArmed(g.vk, fence);
+    return g.vk.fn.vkWaitForFences(g.vk.device, 1, &fence, VK_TRUE, 500ULL * 1'000'000ULL) == VK_SUCCESS;""", """    g.vk.fn.vkCmdPipelineBarrier(cb,
+        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &barrier);
+    if (g.vk.fn.vkEndCommandBuffer(cb) != VK_SUCCESS) return false;
+    const VkSubmitInfo si{
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &cb,
+    };
+    {
+        std::lock_guard<std::mutex> qLock(g.queueMu);
+        if (g.vk.fn.vkQueueSubmit(g.vk.computeQueue, 1, &si, fence) != VK_SUCCESS) return false;
+    }
+    markPresentFenceArmed(g.vk, fence);
     // The caller destroys this image on failure. Never return a timeout while
     // the submitted layout/ownership transition may still be using the image.
     return g.vk.fn.vkWaitForFences(
@@ -568,21 +596,28 @@ def apply(root: Path, verify: bool = False) -> list[str]:
 
     staged: dict[Path, str] = {}
     changed: set[str] = set()
+    errors: list[str] = []
     for rel, old, new, reason in PATCHES:
-        target = (root / rel).resolve()
-        if root not in target.parents:
-            raise RuntimeError(f"Patch path escapes donor: {rel}")
-        if target not in staged:
-            staged[target] = target.read_text(encoding="utf-8")
-        current = staged[target]
-        if verify:
-            if new not in current:
-                raise RuntimeError(f"{rel}: missing hardening patch: {reason}")
-        else:
-            updated = replace_once(current, old, new, rel, reason)
-            if updated != current:
-                staged[target] = updated
-                changed.add(rel)
+        try:
+            target = (root / rel).resolve()
+            if root not in target.parents:
+                raise RuntimeError(f"Patch path escapes donor: {rel}")
+            if target not in staged:
+                staged[target] = target.read_text(encoding="utf-8")
+            current = staged[target]
+            if verify:
+                if new not in current:
+                    raise RuntimeError(f"{rel}: missing hardening patch: {reason}")
+            else:
+                updated = replace_once(current, old, new, rel, reason)
+                if updated != current:
+                    staged[target] = updated
+                    changed.add(rel)
+        except Exception as exc:
+            errors.append(str(exc))
+
+    if errors:
+        raise RuntimeError("Preflight found patch conflicts; no files were changed:\n  - " + "\n  - ".join(errors))
 
     if not verify:
         temps: list[tuple[Path, Path]] = []
