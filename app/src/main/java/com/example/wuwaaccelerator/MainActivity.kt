@@ -397,12 +397,12 @@ class MainActivity : AppCompatActivity() {
 
         return try {
             val filter = IntentFilter(ZeroFgForegroundService.ACTION_PROMOTION_RESULT)
-            if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(receiver, filter, android.content.Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                registerReceiver(receiver, filter)
-            }
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                receiver,
+                filter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
 
             val timeout = Runnable {
                 finishForegroundServiceStart(false)
