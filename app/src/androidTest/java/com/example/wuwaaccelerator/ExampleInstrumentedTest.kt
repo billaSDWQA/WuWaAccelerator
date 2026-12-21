@@ -2,6 +2,7 @@ package com.example.wuwaaccelerator
 
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
@@ -22,9 +23,15 @@ class ExampleInstrumentedTest {
 
     @Test
     fun shizukuBinderIsAlive() {
+        val deadline = SystemClock.elapsedRealtime() + 10_000L
+        var connected = Shizuku.pingBinder()
+        while (!connected && SystemClock.elapsedRealtime() < deadline) {
+            SystemClock.sleep(100L)
+            connected = Shizuku.pingBinder()
+        }
         assertTrue(
             "CI must install and start Shizuku before instrumentation tests",
-            Shizuku.pingBinder()
+            connected
         )
     }
 
