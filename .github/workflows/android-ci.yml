@@ -110,6 +110,33 @@ jobs:
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
 
+      # Fail fast before allocating the slow TCG emulator. Keep the command on
+      # one line: android-emulator-runner may execute script lines separately.
+      - name: Download and validate Shizuku before emulator boot
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHIZUKU_APK="$RUNNER_TEMP/shizuku-v13.6.0.apk"
+          curl --fail --location --silent --show-error --retry 3 --retry-all-errors --connect-timeout 15 --max-time 90 "https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku-v13.6.0.r1086.2650830c-release.apk" --output "$SHIZUKU_APK"
+          test -s "$SHIZUKU_APK"
+          unzip -tq "$SHIZUKU_APK"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$SHIZUKU_APK" | grep -q "^package: name='moe.shizuku.privileged.api'"
+          echo "SHIZUKU_APK=$SHIZUKU_APK" >> "$GITHUB_ENV"
+          echo "Shizuku APK downloaded and package signature metadata parsed before emulator startup."
+
+      # Build and verify both ABIs before boot so native build/ABI errors do not
+      # waste the emulator's slow software-virtualized startup time.
+      - name: Build and verify emulator-compatible app APK before emulator boot
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon :app:assembleDebug --stacktrace
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          unzip -Z1 "$APK" | grep -q '^lib/arm64-v8a/'
+          unzip -Z1 "$APK" | grep -q '^lib/x86_64/'
+          echo "Debug APK contains arm64-v8a and x86_64 native libraries."
+
       - name: Launch Android 15 emulator and run Activity smoke tests
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -122,17 +149,10 @@ jobs:
           disable-animations: true
           script: |
             set -euo pipefail
-            SHIZUKU_APK="$RUNNER_TEMP/shizuku-v13.6.0.apk"
-            curl --fail --location --silent --show-error --retry 3 --retry-all-errors \
-              "https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku-v13.6.0.r1086.2650830c-release.apk" \
-              --output "$SHIZUKU_APK"
-            test -s "$SHIZUKU_APK"
             adb install "$SHIZUKU_APK"
             adb shell pm path moe.shizuku.privileged.api
             # Shizuku 13.6.0 starts from its installed nativeLibraryDir, not start.sh.
             adb shell 'set -eu; apk_path=$(pm path moe.shizuku.privileged.api | head -n 1 | cut -d: -f2-); app_dir=${apk_path%/*}; starter=$(find "$app_dir/lib" -type f -name libshizuku.so 2>/dev/null | head -n 1); test -n "$starter"; test -x "$starter"; echo "Starting Shizuku from $starter"; "$starter" --apk="$apk_path"'
-            # Install the target APK first so the test can grant Shizuku's dangerous API permission.
-            ./gradlew --no-daemon :app:assembleDebug --stacktrace
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb shell pm grant com.example.wuwaaccelerator moe.shizuku.manager.permission.API_V23
             ./gradlew --no-daemon :app:connectedDebugAndroidTest --stacktrace
