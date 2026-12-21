@@ -70,7 +70,7 @@ class ZeroFgForegroundService : Service() {
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle("WuWa Accelerator · ZeroFG")
-            .setContentText("本機補幀工作已啟動（Samsung Store 鳴潮）")
+            .setContentText("ZeroFG 前景服務已啟動；補幀管線正在初始化")
             .setContentIntent(openApp)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setOngoing(true)
