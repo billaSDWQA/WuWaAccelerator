@@ -2,15 +2,19 @@ package com.example.wuwaaccelerator
 
 import android.Manifest
 import android.app.NotificationManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Point
 import android.hardware.HardwareBuffer
 import android.os.Bundle
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.view.Surface
 import android.widget.Button
@@ -29,6 +33,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val REQUEST_SHIZUKU_PERMISSION = 1207
         private const val REQUEST_NOTIFICATION_PERMISSION = 1208
+        private const val FOREGROUND_SERVICE_READY_TIMEOUT_MS = 5000L
     }
 
     private lateinit var statusView: TextView
@@ -52,6 +57,11 @@ class MainActivity : AppCompatActivity() {
     private val zeroFgNativeLock = Any()
     private val zeroFgCaptureLifecycleLock = Any()
     private var zeroFgOverlay: ZeroFgOverlayController? = null
+    private val foregroundServiceHandler = Handler(Looper.getMainLooper())
+    @Volatile private var foregroundServiceStarting = false
+    private var foregroundServiceReadyReceiver: BroadcastReceiver? = null
+    private var foregroundServiceReadyTimeout: Runnable? = null
+    private var foregroundServiceReadyCallback: ((Boolean) -> Unit)? = null
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(
@@ -174,6 +184,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        clearForegroundServiceStart()
         stopZeroFgPipeline(acceleratorService, removeOverlay = true)
         Shizuku.removeRequestPermissionResultListener(permissionResultListener)
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
@@ -284,14 +295,22 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Start while this explicit user action still allows foreground-service launch.
-        if (!startZeroFgForegroundService()) {
-            showStatus("無法啟動 ZeroFG 常駐通知服務；已中止補幀啟動，避免無通知背景執行")
+        // Do not create the overlay or Vulkan context until the service confirms
+        // that startForeground() actually succeeded.
+        if (!startZeroFgForegroundService { promoted ->
+                if (!promoted || isFinishing || isDestroyed) {
+                    stopZeroFgForegroundService()
+                    showStatus("ZeroFG 前景服務未能確認成功啟動；已中止補幀流程")
+                    return@startZeroFgForegroundService
+                }
+                stopZeroFgPipeline(remote, removeOverlay = true, stopNotification = false) {
+                    val activeAccessibility = ZeroFgAccessibilityService.current() ?: accessibility
+                    showZeroFgOverlay(activeAccessibility, remote, targetUid)
+                }
+            }
+        ) {
+            showStatus("無法要求啟動 ZeroFG 常駐通知服務；已中止補幀啟動")
             return
-        }
-        stopZeroFgPipeline(remote, removeOverlay = true, stopNotification = false) {
-            val activeAccessibility = ZeroFgAccessibilityService.current() ?: accessibility
-            showZeroFgOverlay(activeAccessibility, remote, targetUid)
         }
     }
 
@@ -361,17 +380,66 @@ class MainActivity : AppCompatActivity() {
         return (1_000_000_000.0 / refreshRate.toDouble()).toLong()
     }
 
-    private fun startZeroFgForegroundService(): Boolean {
-        return runCatching {
+    private fun startZeroFgForegroundService(onReady: (Boolean) -> Unit): Boolean {
+        if (foregroundServiceStarting) return false
+        foregroundServiceStarting = true
+        foregroundServiceReadyCallback = onReady
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context?, intent: Intent?) {
+                if (intent?.action != ZeroFgForegroundService.ACTION_PROMOTION_RESULT) return
+                finishForegroundServiceStart(
+                    intent.getBooleanExtra(ZeroFgForegroundService.EXTRA_PROMOTED, false)
+                )
+            }
+        }
+        foregroundServiceReadyReceiver = receiver
+
+        return try {
+            val filter = IntentFilter(ZeroFgForegroundService.ACTION_PROMOTION_RESULT)
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(receiver, filter, android.content.Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(receiver, filter)
+            }
+
+            val timeout = Runnable {
+                finishForegroundServiceStart(false)
+            }
+            foregroundServiceReadyTimeout = timeout
+            foregroundServiceHandler.postDelayed(timeout, FOREGROUND_SERVICE_READY_TIMEOUT_MS)
+
             startForegroundService(Intent(this, ZeroFgForegroundService::class.java))
             true
-        }.getOrElse {
-            showStatus("無法啟動 ZeroFG 常駐通知：" + it.message)
+        } catch (exception: Exception) {
+            clearForegroundServiceStart()
+            runCatching { stopService(Intent(this, ZeroFgForegroundService::class.java)) }
+            showStatus("無法啟動 ZeroFG 常駐通知：" + exception.message)
             false
         }
     }
 
+    private fun finishForegroundServiceStart(promoted: Boolean) {
+        if (!foregroundServiceStarting) return
+        val callback = foregroundServiceReadyCallback
+        clearForegroundServiceStart()
+        callback?.invoke(promoted)
+    }
+
+    private fun clearForegroundServiceStart() {
+        foregroundServiceReadyTimeout?.let(foregroundServiceHandler::removeCallbacks)
+        foregroundServiceReadyTimeout = null
+        foregroundServiceReadyReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        foregroundServiceReadyReceiver = null
+        foregroundServiceReadyCallback = null
+        foregroundServiceStarting = false
+    }
+
     private fun stopZeroFgForegroundService() {
+        clearForegroundServiceStart()
         runCatching { stopService(Intent(this, ZeroFgForegroundService::class.java)) }
     }
 
