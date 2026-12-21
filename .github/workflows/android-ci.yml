@@ -120,4 +120,14 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           emulator-boot-timeout: 900
           disable-animations: true
-          script: ./gradlew --no-daemon :app:connectedDebugAndroidTest --stacktrace
+          script: |
+            set -euo pipefail
+            SHIZUKU_APK="$RUNNER_TEMP/shizuku-v13.6.0.apk"
+            curl --fail --location --silent --show-error --retry 3 --retry-all-errors \
+              "https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku-v13.6.0.r1086.2650830c-release.apk" \
+              --output "$SHIZUKU_APK"
+            test -s "$SHIZUKU_APK"
+            adb install "$SHIZUKU_APK"
+            adb shell pm path moe.shizuku.privileged.api
+            adb shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh
+            ./gradlew --no-daemon :app:connectedDebugAndroidTest --stacktrace
