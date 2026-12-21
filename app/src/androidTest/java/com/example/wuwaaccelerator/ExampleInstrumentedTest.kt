@@ -1,10 +1,14 @@
 package com.example.wuwaaccelerator
 
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.View
 import java.util.concurrent.CountDownLatch
@@ -38,6 +42,64 @@ class ExampleInstrumentedTest {
             "CI must install and start Shizuku before instrumentation tests",
             connected
         )
+    }
+
+
+    @Test
+    fun shizukuCanBindUserServiceAndFailsClosedOnUnsupportedEmulator() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+
+        val grantFd = instrumentation.uiAutomation.executeShellCommand(
+            "pm grant ${context.packageName} moe.shizuku.manager.permission.API_V23"
+        )
+        ParcelFileDescriptor.AutoCloseInputStream(grantFd).use { it.readBytes() }
+
+        assertTrue("Shizuku server must be alive", Shizuku.pingBinder())
+        assertEquals(
+            "CI must grant the Shizuku API permission before binding",
+            PackageManager.PERMISSION_GRANTED,
+            Shizuku.checkSelfPermission()
+        )
+
+        val connected = CountDownLatch(1)
+        @Volatile var remote: IAcceleratorService? = null
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                remote = binder?.let(IAcceleratorService.Stub::asInterface)
+                connected.countDown()
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                remote = null
+            }
+        }
+        val args = Shizuku.UserServiceArgs(
+            ComponentName(context, GpuUserService::class.java)
+        ).daemon(false).processNameSuffix("ci-smoke").version(16)
+
+        try {
+            Shizuku.bindUserService(args, connection)
+            assertTrue(
+                "Shizuku UserService should bind within 15 seconds",
+                connected.await(15, TimeUnit.SECONDS)
+            )
+            val service = remote
+            assertNotNull("UserService must return its AIDL binder", service)
+            assertTrue("UserService binder must be alive", service!!.asBinder().isBinderAlive)
+
+            val started = service.startMonitoring()
+            assertFalse(
+                "Non-Samsung emulator must not enable A55 performance controls",
+                started
+            )
+            assertTrue(
+                "Unsupported emulator must be rejected explicitly",
+                service.getStatus().contains("不支援裝置")
+            )
+        } finally {
+            runCatching { Shizuku.unbindUserService(args, connection, true) }
+        }
     }
 
     @Test
