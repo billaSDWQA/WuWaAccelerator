@@ -122,10 +122,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATION_PERMISSION)
-        }
         runCatching {
             NativeBridge.initCrashReporter(
                 "${filesDir.absolutePath}/zerofg_native_crash.txt",
@@ -251,6 +247,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startShizukuCaptureTest() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATION_PERMISSION)
+        }
         val remote = acceleratorService
         if (!serviceBound || remote == null || !remote.asBinder().isBinderAlive) {
             showStatus("Shizuku 服務尚未連線；先按啟動順滑加速完成連線")
@@ -273,6 +273,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        // Start while this explicit user action still allows foreground-service launch.
+        startZeroFgForegroundService()
         stopZeroFgPipeline(remote, removeOverlay = true) {
             val activeAccessibility = ZeroFgAccessibilityService.current() ?: accessibility
             showZeroFgOverlay(activeAccessibility, remote, targetUid)
@@ -311,6 +313,7 @@ class MainActivity : AppCompatActivity() {
         zeroFgOverlay = overlay
         if (!overlay.show()) {
             zeroFgOverlay = null
+            stopZeroFgForegroundService()
             showStatus("無法建立觸控穿透輸出層；請確認 ZeroFG 無障礙服務仍保持啟用")
         } else {
             showStatus("ZeroFG 輸出層已建立，正在初始化 Vulkan…")
@@ -488,6 +491,7 @@ class MainActivity : AppCompatActivity() {
                 if (result != 0) {
                     zeroFgReady = false
                     setZeroFgControlsEnabled(false)
+                    stopZeroFgForegroundService()
                     synchronized(zeroFgNativeLock) {
                         runCatching { NativeBridge.destroyContext() }
                     }
