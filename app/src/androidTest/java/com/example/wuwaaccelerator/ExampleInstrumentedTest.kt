@@ -1,24 +1,58 @@
 package com.example.wuwaaccelerator
 
+import android.content.Intent
+import android.view.View
+import android.widget.Button
+import android.widget.TextView
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
-
 import org.junit.Test
 import org.junit.runner.RunWith
-
 import org.junit.Assert.*
 
-/**
- * Instrumented test, which will execute on an Android device.
- *
- * See [testing documentation](http://d.android.com/tools/testing).
- */
 @RunWith(AndroidJUnit4::class)
 class ExampleInstrumentedTest {
     @Test
     fun useAppContext() {
-        // Context of the app under test.
         val appContext = InstrumentationRegistry.getInstrumentation().targetContext
         assertEquals("com.example.wuwaaccelerator", appContext.packageName)
+    }
+
+    @Test
+    fun mainActivityLaunchesAndShowsPrimaryControls() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val intent = Intent(instrumentation.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = instrumentation.startActivitySync(intent)
+
+        try {
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                assertNotNull("Title view must be present", activity.findViewById<TextView>(R.id.tv_title))
+                assertNotNull("Status view must be present", activity.findViewById<TextView>(R.id.tv_status))
+
+                val buttonIds = intArrayOf(
+                    R.id.btn_start,
+                    R.id.btn_capture,
+                    R.id.btn_capture_stop,
+                    R.id.btn_stop,
+                    R.id.btn_multiplier_2,
+                    R.id.btn_multiplier_3,
+                    R.id.btn_multiplier_4
+                )
+                buttonIds.forEach { id ->
+                    assertNotNull("Expected control view id=$id", activity.findViewById<View>(id))
+                }
+
+                // Frame-generation controls must remain disabled until the native
+                // ZeroFG pipeline has actually initialized.
+                assertFalse(activity.findViewById<Button>(R.id.btn_multiplier_2).isEnabled)
+                assertFalse(activity.findViewById<Button>(R.id.btn_multiplier_3).isEnabled)
+                assertFalse(activity.findViewById<Button>(R.id.btn_multiplier_4).isEnabled)
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.waitForIdleSync()
+        }
     }
 }
