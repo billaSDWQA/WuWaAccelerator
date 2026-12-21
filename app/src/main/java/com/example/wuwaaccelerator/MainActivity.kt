@@ -33,6 +33,9 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var zeroFgStarting = false
     @Volatile private var zeroFgWidth = 0
     @Volatile private var zeroFgHeight = 0
+    @Volatile private var zeroFgLatestSurface: Surface? = null
+    @Volatile private var zeroFgLatestWidth = 0
+    @Volatile private var zeroFgLatestHeight = 0
     private var zeroFgOverlay: ZeroFgOverlayController? = null
 
     private val userServiceArgs by lazy {
@@ -235,7 +238,9 @@ class MainActivity : AppCompatActivity() {
             },
             onSurfaceDestroyed = {
                 zeroFgReady = false
-                zeroFgStarting = false
+                zeroFgLatestSurface = null
+                zeroFgLatestWidth = 0
+                zeroFgLatestHeight = 0
                 if (zeroFgWidth > 0 && zeroFgHeight > 0) {
                     runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
                 }
@@ -244,7 +249,7 @@ class MainActivity : AppCompatActivity() {
         zeroFgOverlay = overlay
         if (!overlay.show()) {
             zeroFgOverlay = null
-            showStatus("無法建立觸控穿透輸出層；請確認 Android 懸浮視窗權限")
+            showStatus("無法建立觸控穿透輸出層；請確認 ZeroFG 無障礙服務仍保持啟用")
         } else {
             showStatus("ZeroFG 輸出層已建立，正在初始化 Vulkan…")
         }
@@ -259,9 +264,12 @@ class MainActivity : AppCompatActivity() {
         height: Int
     ) {
         if (width <= 0 || height <= 0) return
+        zeroFgLatestSurface = surface
+        zeroFgLatestWidth = width
+        zeroFgLatestHeight = height
         runCatching { NativeBridge.setOutputSurface(surface, width, height) }
             .onFailure {
-                runOnUiThread { showStatus("ZeroFG 輸出 Surface 初始化失敗：\${it.message}") }
+                runOnUiThread { showStatus("ZeroFG 輸出 Surface 初始化失敗：${it.message}") }
                 return
             }
 
@@ -305,6 +313,25 @@ class MainActivity : AppCompatActivity() {
                     runCatching { NativeBridge.destroyContext() }
                     return@runOnUiThread
                 }
+                val latestSurface = zeroFgLatestSurface
+                if (latestSurface == null) {
+                    zeroFgStarting = false
+                    zeroFgReady = false
+                    zeroFgWidth = 0
+                    zeroFgHeight = 0
+                    runCatching { NativeBridge.destroyContext() }
+                    return@runOnUiThread
+                }
+                if (zeroFgLatestWidth != width || zeroFgLatestHeight != height) {
+                    zeroFgStarting = false
+                    zeroFgReady = false
+                    runCatching { NativeBridge.destroyContext() }
+                    onZeroFgSurfaceChanged(
+                        remote, targetUid, gamePackage, latestSurface,
+                        zeroFgLatestWidth, zeroFgLatestHeight
+                    )
+                    return@runOnUiThread
+                }
                 if (result != 0) {
                     zeroFgReady = false
                     showStatus(
@@ -340,7 +367,7 @@ class MainActivity : AppCompatActivity() {
                         NativeBridge.pushFrame(buffer, timestampNs)
                     }
                 } catch (t: Throwable) {
-                    runOnUiThread { showStatus("ZeroFG 收到影格但交接原生管線失敗：\${t.message}") }
+                    runOnUiThread { showStatus("ZeroFG 收到影格但交接原生管線失敗：${t.message}") }
                 } finally {
                     runCatching { buffer.close() }
                 }
@@ -356,8 +383,8 @@ class MainActivity : AppCompatActivity() {
                                 "ZeroFG 本機補幀管線運作中\n" +
                                     "目標：$gamePackage（UID $targetUid）\n" +
                                     "擷取：$count 張｜生成：$generated 張｜呈現：$posted 張\n" +
-                                    "原生擷取至呈現平均：\${"%.2f".format(latency)} ms\n" +
-                                    "輸入：\${width}x$height"
+                                    "原生擷取至呈現平均：${"%.2f".format(latency)} ms\n" +
+                                    "輸入：${width}x$height"
                             )
                         }
                     }
@@ -394,6 +421,9 @@ class MainActivity : AppCompatActivity() {
         }
         zeroFgWidth = 0
         zeroFgHeight = 0
+        zeroFgLatestSurface = null
+        zeroFgLatestWidth = 0
+        zeroFgLatestHeight = 0
         zeroFgOverlay?.close()
         zeroFgOverlay = null
     }
