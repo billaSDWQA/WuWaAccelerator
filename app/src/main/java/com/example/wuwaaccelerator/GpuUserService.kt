@@ -175,6 +175,7 @@ class GpuUserService : IAcceleratorService.Stub() {
             val restore = restoreSystemSettingsLocked()
             val fullyStopped = restore.success && captureStopped
             if (restore.success) {
+                restoreRetryScheduler.cancel()
                 boostActive = false
                 adaptiveHysteresis.reset()
                 status = if (captureStopped) {
