@@ -12,12 +12,14 @@ import android.provider.Settings
 import android.view.Surface
 import android.widget.Button
 import android.widget.TextView
+import android.widget.Switch
 import androidx.appcompat.app.AppCompatActivity
 import com.lsfg.android.session.NativeBridge
 import rikka.shizuku.Shizuku
 import kotlin.concurrent.thread
 import java.util.concurrent.atomic.AtomicLong
 import java.util.Locale
+import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
@@ -30,6 +32,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var serviceBound = false
     private var bindingInProgress = false
     private val capturedFrames = AtomicLong(0)
+    private var selectedMultiplier = 2
+    private var animeModeEnabled = false
     @Volatile private var zeroFgReady = false
     @Volatile private var zeroFgStarting = false
     @Volatile private var zeroFgWidth = 0
@@ -115,13 +119,39 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching {
+            NativeBridge.initCrashReporter(
+                "${filesDir.absolutePath}/zerofg_native_crash.txt",
+                "${filesDir.absolutePath}/zerofg_native.log"
+            )
+        }
         setContentView(R.layout.activity_main)
 
         statusView = findViewById(R.id.tv_status)
+        val framegenPrefs = getSharedPreferences("zerofg_session", MODE_PRIVATE)
+        selectedMultiplier = framegenPrefs.getInt("multiplier", 2).coerceIn(2, 4)
+        animeModeEnabled = framegenPrefs.getBoolean("anime_mode", false)
         findViewById<Button>(R.id.btn_start).setOnClickListener { connectAndStart() }
         findViewById<Button>(R.id.btn_capture).setOnClickListener { startShizukuCaptureTest() }
         findViewById<Button>(R.id.btn_capture_stop).setOnClickListener { stopShizukuCaptureTest() }
         findViewById<Button>(R.id.btn_stop).setOnClickListener { stopAndRestore() }
+        findViewById<Button>(R.id.btn_multiplier_2).setOnClickListener { setZeroFgMultiplier(2) }
+        findViewById<Button>(R.id.btn_multiplier_3).setOnClickListener { setZeroFgMultiplier(3) }
+        findViewById<Button>(R.id.btn_multiplier_4).setOnClickListener { setZeroFgMultiplier(4) }
+        findViewById<Switch>(R.id.switch_anime_mode).apply {
+            isChecked = animeModeEnabled
+            setOnCheckedChangeListener { button, enabled ->
+                if (!zeroFgReady) {
+                    button.isChecked = animeModeEnabled
+                } else {
+                    animeModeEnabled = enabled
+                    framegenPrefs.edit().putBoolean("anime_mode", enabled).apply()
+                    runCatching { NativeBridge.setAnimeMode(enabled) }
+                        .onFailure { showStatus("Anime Mode 切換失敗：" + it.message) }
+                }
+            }
+        }
+        setZeroFgControlsEnabled(false)
 
         Shizuku.addRequestPermissionResultListener(permissionResultListener)
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
@@ -285,7 +315,7 @@ class MainActivity : AppCompatActivity() {
             cacheDir.absolutePath,
             width,
             height,
-            2,
+            selectedMultiplier,
             1.0f,
             true,
             false,
@@ -298,6 +328,33 @@ class MainActivity : AppCompatActivity() {
             0.125f, 4.0f, 2.0f,
             2
         )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentDisplayVsyncPeriodNs(): Long {
+        val refreshRate = runCatching { windowManager.defaultDisplay.refreshRate }
+            .getOrNull()?.takeIf { it.isFinite() && it >= 30f } ?: 60f
+        return (1_000_000_000.0 / refreshRate.toDouble()).toLong()
+    }
+
+    private fun setZeroFgControlsEnabled(enabled: Boolean) {
+        findViewById<Button>(R.id.btn_multiplier_2).isEnabled = enabled
+        findViewById<Button>(R.id.btn_multiplier_3).isEnabled = enabled
+        findViewById<Button>(R.id.btn_multiplier_4).isEnabled = enabled
+        findViewById<Switch>(R.id.switch_anime_mode).isEnabled = enabled
+    }
+
+    private fun setZeroFgMultiplier(multiplier: Int) {
+        val value = multiplier.coerceIn(2, 4)
+        if (!zeroFgReady) return
+        runCatching { NativeBridge.setMultiplier(value) }
+            .onSuccess {
+                selectedMultiplier = value
+                getSharedPreferences("zerofg_session", MODE_PRIVATE)
+                    .edit().putInt("multiplier", value).apply()
+                showStatus("ZeroFG 倍率已即時切換為 ${value}×；不需要重建 Vulkan context")
+            }
+            .onFailure { showStatus("ZeroFG 倍率切換失敗：" + it.message) }
     }
 
     private fun onZeroFgSurfaceChanged(
@@ -355,6 +412,13 @@ class MainActivity : AppCompatActivity() {
                     runCatching {
                         NativeBridge.setOutputSurface(surface, initWidth, initHeight)
                         val rc = initZeroFgNativeContext(initWidth, initHeight)
+                        if (rc == 0) {
+                            NativeBridge.setAnimeMode(animeModeEnabled)
+                            NativeBridge.setMultiplier(selectedMultiplier)
+                            NativeBridge.setAntiArtifacts(true)
+                            NativeBridge.setPacingParams(60, 0.125f, 4.0f, 2.0f, 2)
+                            NativeBridge.setVsyncPeriodNs(currentDisplayVsyncPeriodNs())
+                        }
                         if (generation != zeroFgGeneration || zeroFgStopping) {
                             runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
                             runCatching { NativeBridge.destroyContext() }
@@ -404,6 +468,7 @@ class MainActivity : AppCompatActivity() {
 
                 if (result != 0) {
                     zeroFgReady = false
+                    setZeroFgControlsEnabled(false)
                     synchronized(zeroFgNativeLock) {
                         runCatching { NativeBridge.destroyContext() }
                     }
@@ -432,6 +497,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 zeroFgReady = true
+                setZeroFgControlsEnabled(true)
                 startNativeShizukuCapture(
                     remote, targetUid, gamePackage, initWidth, initHeight, generation
                 )
@@ -449,10 +515,21 @@ class MainActivity : AppCompatActivity() {
         generation: Long
     ) {
         capturedFrames.set(0)
+        NativeBridge.setShizukuTimingEnabled(true)
         val callback = object : IScreenCaptureCallback.Stub() {
+            private var previousCaptureTimestampNs = 0L
             override fun onFrame(buffer: HardwareBuffer, timestampNs: Long) {
                 try {
                     if (zeroFgReady && generation == zeroFgGeneration && !zeroFgStopping) {
+                        val frameTimeNs = if (previousCaptureTimestampNs > 0L && timestampNs > previousCaptureTimestampNs) {
+                            timestampNs - previousCaptureTimestampNs
+                        } else 0L
+                        previousCaptureTimestampNs = timestampNs
+                        val targetPeriodNs = 1_000_000_000L / 30L
+                        val pacingJitterNs = if (frameTimeNs > 0L) abs(frameTimeNs - targetPeriodNs) else 0L
+                        if (frameTimeNs > 0L) {
+                            NativeBridge.reportShizukuTiming(timestampNs, frameTimeNs, pacingJitterNs)
+                        }
                         // Native pushFrame retains the HardwareBuffer and waits for its copy.
                         NativeBridge.pushFrame(buffer, timestampNs)
                     }
@@ -467,14 +544,18 @@ class MainActivity : AppCompatActivity() {
                 if (count == 1L || count % 30L == 0L) {
                     val generated = runCatching { NativeBridge.getGeneratedFrameCount() }.getOrDefault(0L)
                     val posted = runCatching { NativeBridge.getPostedFrameCount() }.getOrDefault(0L)
+                    val unique = runCatching { NativeBridge.getUniqueCaptureCount() }.getOrDefault(0L)
+                    val queueMs = runCatching { NativeBridge.getAverageQueueMs() }.getOrDefault(0.0)
                     val latency = runCatching { NativeBridge.getAverageLatencyMs() }.getOrDefault(0.0)
+                    val queueText = String.format(Locale.US, "%.2f", queueMs)
                     val latencyText = String.format(Locale.US, "%.2f", latency)
                     runOnUiThread {
                         if (generation == zeroFgGeneration && !isFinishing && !isDestroyed) {
                             showStatus(
                                 "ZeroFG 本機補幀管線運作中\n" +
                                     "目標：$gamePackage（UID $targetUid）\n" +
-                                    "擷取：$count 張｜生成：$generated 張｜呈現：$posted 張\n" +
+                                    "擷取：$count｜獨立畫面：$unique｜生成：$generated｜呈現：$posted\n" +
+                                    "Native Queue：$queueText ms\n" +
                                     "原生擷取至呈現平均：$latencyText ms\n" +
                                     "輸入：" + width + "x" + height
                             )
@@ -530,6 +611,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         val generation = ++zeroFgGeneration
         zeroFgReady = false
+        setZeroFgControlsEnabled(false)
         zeroFgStarting = false
         zeroFgStopping = true
 
@@ -560,6 +642,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             synchronized(zeroFgNativeLock) {
+                runCatching { NativeBridge.setShizukuTimingEnabled(false) }
                 runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
                 runCatching { NativeBridge.destroyContext() }
             }
