@@ -1,6 +1,7 @@
 package com.example.wuwaaccelerator
 
 import android.os.Build
+import android.hardware.HardwareBuffer
 import android.os.Process
 import android.os.SystemClock
 import android.system.Os
@@ -20,7 +21,7 @@ import java.util.concurrent.TimeUnit
 class GpuUserService : IAcceleratorService.Stub() {
 
     companion object {
-        private const val GAME = "com.kurogame.wutheringwaves.global"
+        private const val GAME = TargetGameProfile.PACKAGE_NAME
         private const val NODE = "/sys/class/devfreq/10e00000.sgpu"
         private const val MIN_NODE = "$NODE/interface/min_freq"
         private const val MAX_NODE = "$NODE/max_freq"
@@ -39,12 +40,22 @@ class GpuUserService : IAcceleratorService.Stub() {
         private const val ROOT_UID = 0
         private const val UNKNOWN_LIMIT = 3
         private const val EXIT_LIMIT = 2
+        private const val CAPTURE_STOP_TIMEOUT_MS = 2500L
+        private const val RESTORE_RETRY_INTERVAL_MS = 5000L
+        // A55 panel is ~2.5 MP; cap capture buffers to avoid caller-triggered
+        // oversized allocations and keep the privileged capture rate bounded.
+        private const val MAX_CAPTURE_PIXELS = 4_194_304L
     }
 
     private val lock = Any()
+    private val screenCaptureLock = Any()
     private val scheduler: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { Thread(it, "WuWa-GPU-Control").apply { isDaemon = true } }
     private val systemQueryExecutor = Executors.newFixedThreadPool(2) { Thread(it, "WuWa-System-Query").apply { isDaemon = true } }
+    private val restoreRetryScheduler = RestoreRetryScheduler(
+        scheduler, RESTORE_RETRY_INTERVAL_MS, ::retryRestoreAfterStop
+    )
+    private val restoreOperationGate = RestoreOperationGate()
     private val gpuLoadSampler = GpuLoadSampler()
     private val directory = File("/data/local/tmp/WuWaAccelerator")
     private val backup = File(directory, "gpu-state-v2")
@@ -82,6 +93,11 @@ class GpuUserService : IAcceleratorService.Stub() {
     private var future: ScheduledFuture<*>? = null
     private var gameModeWatchdogFuture: ScheduledFuture<*>? = null
     private var gameSeenForeground = false
+    @Volatile private var screenCaptureRunning = false
+    @Volatile private var screenCaptureThread: Thread? = null
+    @Volatile private var screenCaptureStatus = "螢幕擷取尚未啟動"
+    @Volatile private var destroyRequested = false
+    @Volatile private var destroyRestoreComplete = false
 
     private data class BackupState(
         val fingerprint: String,
@@ -89,16 +105,55 @@ class GpuUserService : IAcceleratorService.Stub() {
         val lastApplied: String,
         val previousApplied: String
     )
+
+    private fun stateFilesAreSafe(): Boolean {
+        if (!SafeStateDirectory.ensure(directory)) return false
+        val paths = listOf(
+            backup, legacyBackup, foregroundDump, thermalDump,
+            File(directory, "gpu-state-v2.tmp"),
+            File(directory, "game-mode-state"),
+            File(directory, "game-mode-state.tmp"),
+            File(directory, "game-fps-state"),
+            File(directory, "game-fps-state.tmp"),
+            File(directory, "display-refresh-state"),
+            File(directory, "display-refresh-state.tmp")
+        )
+        return paths.all(SafeStateDirectory::isRegularFileOrAbsent)
+    }
     private data class ForegroundResult(val packageName: String?, val error: String? = null)
+    private data class RestoreAttempt(val success: Boolean, val message: String)
 
     override fun startMonitoring(): Boolean = synchronized(lock) {
+        if (destroyRequested) {
+            status = "UserService 正在銷毀；拒絕重新啟動效能控制"
+            return@synchronized false
+        }
+        if (restoreOperationGate.isActive()) {
+            status = "停止／還原流程尚未完成；拒絕啟動新的監控工作"
+            return@synchronized false
+        }
+        if (restoreRetryScheduler.isPending()) {
+            status = "上次停止後仍有系統設定待還原；完成自動還原前拒絕重新啟動"
+            return@synchronized false
+        }
         if (monitoring) {
             status = "Game Mode 控制已啟動；等待鳴潮前景"
             return@synchronized true
         }
+        val captureStillAlive = synchronized(screenCaptureLock) {
+            screenCaptureThread?.isAlive == true
+        }
+        if (captureStillAlive) {
+            status = "先前擷取回呼仍在執行；拒絕啟動新的監控工作"
+            return@synchronized false
+        }
         val uid = Process.myUid()
         if (uid != SHELL_UID && uid != ROOT_UID) {
             status = "UserService 執行身分錯誤：UID=$uid（預期 2000 或 0），拒絕寫入"
+            return@synchronized false
+        }
+        if (!stateFilesAreSafe()) {
+            status = "特權狀態目錄或備份路徑不安全（可能是符號連結）；拒絕啟動"
             return@synchronized false
         }
         val displayRecovery = displayRefreshRateController.restore()
@@ -135,48 +190,316 @@ class GpuUserService : IAcceleratorService.Stub() {
         true
     }
 
-    override fun stopAndRestore(): Boolean = synchronized(lock) {
-        monitoring = false
-        gameModeWatchdogFuture?.cancel(false)
-        gameModeWatchdogFuture = null
-        gameSeenForeground = false
-        stopGameTelemetry()
+    override fun stopAndRestore(): Boolean {
+        if (!restoreOperationGate.tryBegin()) {
+            synchronized(lock) {
+                status = "已有停止／還原流程正在執行；拒絕重複操作"
+            }
+            return false
+        }
+
+        try {
+            // Stop policy decisions before waiting for a possibly slow capture callback.
+            synchronized(lock) {
+                monitoring = false
+                future?.cancel(false)
+                future = null
+                gameModeWatchdogFuture?.cancel(false)
+                gameModeWatchdogFuture = null
+                gameSeenForeground = false
+                stopGameTelemetry()
+            }
+            val captureStopped = stopScreenCapture()
+            return synchronized(lock) {
+                val restore = restoreSystemSettingsLocked()
+                val fullyStopped = restore.success && captureStopped
+                if (restore.success) {
+                    restoreRetryScheduler.cancel()
+                    boostActive = false
+                    adaptiveHysteresis.reset()
+                    status = if (captureStopped) {
+                        "已停止；${restore.message}"
+                    } else {
+                        "系統設定已還原，但擷取回呼尚未退出；ZeroFG 原生資源必須保留"
+                    }
+                } else {
+                    val retryScheduled = !destroyRequested && restoreRetryScheduler.schedule()
+                    status = "還原未完成；${restore.message}" + if (retryScheduled) {
+                        "；已排定每 5 秒自動重試；備份會保留至讀回確認"
+                    } else {
+                        "；自動重試未能排定，備份保留"
+                    }
+                }
+                fullyStopped
+            }
+        } finally {
+            restoreOperationGate.finish()
+        }
+    }
+
+    /** Restore only settings owned by this service; caller must hold [lock]. */
+    private fun restoreSystemSettingsLocked(): RestoreAttempt {
+        if (!stateFilesAreSafe()) {
+            return RestoreAttempt(false, "特權狀態目錄或備份路徑不安全；拒絕讀寫並保留備份")
+        }
         val gpuRestored = !hasBackup() || restoreLocked()
         val modeRestored = gameModeController.restore()
         val fpsRestored = gameFpsController.restore()
         val displayRestored = displayRefreshRateController.restore()
-        val restored = gpuRestored && modeRestored.success && fpsRestored.success && displayRestored.success
-        if (restored) {
-            future?.cancel(false)
-            future = null
-            boostActive = false
-            adaptiveHysteresis.reset()
-            status = "已停止；${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
-        } else {
-            status = "還原未完成；GPU 備份=${if (gpuRestored) "已處理" else "保留"}；${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
-        }
-        restored
+        val success = gpuRestored &&
+            modeRestored.success && fpsRestored.success && displayRestored.success
+        val message = "GPU 備份=${if (gpuRestored) "已處理" else "保留"}；" +
+            "${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
+        return RestoreAttempt(success, message)
     }
 
+    /** Invoked off the UI thread by RestoreRetryScheduler. */
+    private fun retryRestoreAfterStop(): Boolean = synchronized(lock) {
+        if (destroyRequested) return@synchronized true
+        if (monitoring) return@synchronized false
+
+        val restore = restoreSystemSettingsLocked()
+        if (restore.success) {
+            boostActive = false
+            adaptiveHysteresis.reset()
+            status = "自動還原重試已確認還原所有系統設定；${restore.message}"
+        } else {
+            status = "停止後自動重試仍未完成；${restore.message}；5 秒後再次重試"
+        }
+        restore.success
+    }
     override fun getStatus(): String = status
 
+    override fun startScreenCapture(
+        targetUid: Int,
+        width: Int,
+        height: Int,
+        maxFps: Int,
+        callback: IScreenCaptureCallback
+    ): Boolean {
+        if (destroyRequested) {
+            screenCaptureStatus = "UserService 正在銷毀；拒絕啟動新的擷取工作"
+            return false
+        }
+        val callerUid = Process.myUid()
+        if (callerUid != SHELL_UID && callerUid != ROOT_UID) {
+            screenCaptureStatus = "拒絕擷取：UserService UID=$callerUid，不是 Shizuku shell UID 2000"
+            return false
+        }
+        val pixelCount = width.toLong() * height.toLong()
+        if (targetUid <= 0 || width !in 1..4096 || height !in 1..4096 ||
+            pixelCount !in 1L..MAX_CAPTURE_PIXELS || maxFps !in 1..60
+        ) {
+            screenCaptureStatus =
+                "擷取參數超出安全範圍：targetUid=$targetUid size=$width x $height pixels=$pixelCount fps=$maxFps"
+            return false
+        }
+
+        val installedTargetUid = resolveInstalledTargetUid()
+        if (installedTargetUid == null || installedTargetUid != targetUid) {
+            screenCaptureStatus =
+                "拒絕擷取：傳入 UID=$targetUid 與已安裝 Samsung Store 鳴潮 UID=$installedTargetUid 不符"
+            return false
+        }
+
+        // An earlier callback may still be inside the JNI enqueue call.
+        // Never overlap capture workers or let Vulkan teardown race that callback.
+        if (!stopScreenCapture()) {
+            screenCaptureStatus = "先前擷取回呼尚未完成；拒絕建立第二個擷取執行緒"
+            return false
+        }
+
+        val backend = try {
+            PrivilegedScreenCapture(width, height, targetUid)
+        } catch (t: Throwable) {
+            val root = t.cause ?: t
+            screenCaptureStatus = "Shizuku 特權擷取初始化失敗：" + root.javaClass.simpleName + ": " + root.message
+            return false
+        }
+
+        val periodNs = 1_000_000_000L / maxFps
+        val worker = Thread({
+            var frames = 0L
+            var lastErrorAt = 0L
+            try {
+                while (screenCaptureRunning && !Thread.currentThread().isInterrupted) {
+                    val started = System.nanoTime()
+                    var buffer: HardwareBuffer? = null
+                    try {
+                        buffer = backend.captureHardwareBuffer()
+                        if (buffer != null) {
+                            callback.onFrame(buffer, System.nanoTime())
+                            frames++
+                            if (frames == 1L || frames % 60L == 0L) {
+                                screenCaptureStatus = "Shizuku 正在擷取：已送出 $frames 張，目標 UID=$targetUid"
+                            }
+                        } else if (SystemClock.elapsedRealtime() - lastErrorAt > 3000L) {
+                            lastErrorAt = SystemClock.elapsedRealtime()
+                            screenCaptureStatus = "擷取 API 有回應，但目前沒有回傳畫面緩衝區"
+                        }
+                    } catch (t: Throwable) {
+                        val root = t.cause ?: t
+                        screenCaptureStatus = "Shizuku 擷取中斷：" + root.javaClass.simpleName + ": " + root.message
+                        runCatching { callback.onError(screenCaptureStatus) }
+                        screenCaptureRunning = false
+                    } finally {
+                        runCatching { buffer?.close() }
+                    }
+
+                    val remaining = periodNs - (System.nanoTime() - started)
+                    if (remaining > 0L && screenCaptureRunning) {
+                        try {
+                            Thread.sleep(remaining / 1_000_000L, (remaining % 1_000_000L).toInt())
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
+            } finally {
+                val finalStatus = if (frames > 0L) {
+                    "Shizuku 擷取已停止；本次成功送出 $frames 張畫面"
+                } else {
+                    "Shizuku 擷取已停止；沒有成功取得畫面"
+                }
+                val shouldExit = synchronized(screenCaptureLock) {
+                    screenCaptureRunning = false
+                    if (screenCaptureThread === Thread.currentThread()) {
+                        screenCaptureThread = null
+                    }
+                    screenCaptureStatus = finalStatus
+                    destroyRequested && destroyRestoreComplete
+                }
+                if (shouldExit) System.exit(0)
+            }
+        }, "WuWa-Shizuku-ScreenCapture").apply {
+            isDaemon = true
+        }
+
+        synchronized(screenCaptureLock) {
+            if (destroyRequested) {
+                screenCaptureStatus = "UserService 正在銷毀；拒絕啟動新的擷取工作"
+                return false
+            }
+            if (screenCaptureThread?.isAlive == true) {
+                screenCaptureStatus = "先前擷取執行緒仍存在；拒絕啟動重複擷取"
+                return false
+            }
+            screenCaptureRunning = true
+            screenCaptureThread = worker
+            screenCaptureStatus = "Shizuku 擷取已啟動：shell UID=$callerUid，目標 UID=$targetUid，$width x $height，最高 $maxFps FPS"
+            worker.start()
+        }
+        return true
+    }
+
+    /**
+     * Returns true only after the capture worker and all in-flight Binder callbacks
+     * have exited. Call this method from a background thread, never the UI thread.
+     */
+    override fun stopScreenCapture(): Boolean {
+        val worker = synchronized(screenCaptureLock) {
+            screenCaptureRunning = false
+            screenCaptureThread?.also { it.interrupt() }
+        } ?: return true
+
+        if (worker === Thread.currentThread()) {
+            screenCaptureStatus = "拒絕在擷取執行緒內等待自身結束"
+            return false
+        }
+
+        val stopped = try {
+            worker.join(CAPTURE_STOP_TIMEOUT_MS)
+            !worker.isAlive
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+
+        if (stopped) {
+            synchronized(screenCaptureLock) {
+                if (screenCaptureThread === worker) {
+                    screenCaptureThread = null
+                }
+            }
+            return true
+        }
+
+        screenCaptureStatus =
+            "停止擷取逾時：仍有畫面回呼正在處理；為安全起見保留 ZeroFG Vulkan context"
+        return false
+    }
+
+    override fun getScreenCaptureStatus(): String = screenCaptureStatus
+
+    /** Resolve the UID independently inside the privileged process; never trust a caller-supplied UID. */
+    private fun resolveInstalledTargetUid(): Int? {
+        return try {
+            val process = ProcessBuilder(
+                "/system/bin/cmd", "package", "list", "packages", "-U", GAME
+            ).redirectErrorStream(true).start()
+            if (!process.waitFor(DUMPSYS_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly()
+                runCatching { process.waitFor(250, TimeUnit.MILLISECONDS) }
+                return null
+            }
+            if (process.exitValue() != 0) return null
+            TargetGameProfile.parseShellPackageUid(
+                process.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     override fun destroy() {
-        synchronized(lock) {
+        // Serialize the destroy flag with the final worker-start check. This
+        // prevents a capture worker from being created after teardown begins.
+        synchronized(screenCaptureLock) {
+            destroyRequested = true
+        }
+        val captureStopped = stopScreenCapture()
+        val restored = synchronized(lock) {
+            restoreRetryScheduler.cancel()
             monitoring = false
             future?.cancel(false)
             future = null
             gameModeWatchdogFuture?.cancel(false)
             gameModeWatchdogFuture = null
-            if (hasBackup()) restoreLocked()
-            gameModeController.restore()
-            gameFpsController.restore()
-            displayRefreshRateController.restore()
-            shutdownGameTelemetry()
-            scheduler.shutdownNow()
-            systemQueryExecutor.shutdownNow()
+
+            val restore = restoreSystemSettingsLocked()
+            val allRestored = restore.success
+
+            if (allRestored) {
+                status = "服務銷毀前已確認還原所有系統設定；${restore.message}"
+                stopGameTelemetry()
+                shutdownGameTelemetry()
+                scheduler.shutdownNow()
+                systemQueryExecutor.shutdownNow()
+            } else {
+                status = "服務銷毀暫停：系統設定還原未全部成功；${restore.message}"
+                stopGameTelemetry()
+                // Keep the scheduler alive and retry. Never exit while a backup
+                // indicates that an app-owned system setting may still be active.
+                if (!scheduler.isShutdown) {
+                    runCatching {
+                        scheduler.schedule({ destroy() }, 5L, TimeUnit.SECONDS)
+                    }
+                }
+            }
+            allRestored
         }
-        System.exit(0)
+
+        destroyRestoreComplete = restored
+        val captureStillAlive = synchronized(screenCaptureLock) {
+            screenCaptureThread?.isAlive == true
+        }
+        if (restored && (captureStopped || !captureStillAlive)) {
+            System.exit(0)
+        } else if (restored) {
+            screenCaptureStatus = "系統設定已確認還原；等待最後一個擷取回呼安全退出後結束服務"
+        } else {
+            screenCaptureStatus = "系統設定尚未全部還原；保留服務與備份並自動重試"
+        }
     }
 
     private fun scheduleGameModeWatchdogLocked() {
@@ -197,13 +520,17 @@ class GpuUserService : IAcceleratorService.Stub() {
                     } else if (gameSeenForeground && foreground.packageName != null) {
                         monitoring = false
                         gameSeenForeground = false
-                        val restored = gameModeController.restore()
-                        val fpsRestored = gameFpsController.restore()
-                        val displayRestored = displayRefreshRateController.restore()
-                        status = if (restored.success && fpsRestored.success && displayRestored.success) {
-                            "鳴潮已離開前景；${restored.message}；${fpsRestored.message}；${displayRestored.message}"
+                        stopGameTelemetry()
+                        val restore = restoreSystemSettingsLocked()
+                        if (restore.success) {
+                            restoreRetryScheduler.cancel()
+                            boostActive = false
+                            adaptiveHysteresis.reset()
+                            status = "鳴潮已離開前景；已確認還原所有系統設定；${restore.message}"
                         } else {
-                            "鳴潮已離開前景，但系統設定還原未完成；Game Mode：" + restored.message + "；FPS：" + fpsRestored.message + "；螢幕：" + displayRestored.message
+                            val retryScheduled = !destroyRequested && restoreRetryScheduler.schedule()
+                            status = "鳴潮已離開前景，但系統設定還原未完成；${restore.message}" +
+                                if (retryScheduled) "；已排定每 5 秒自動重試" else "；自動重試未能排定，備份保留"
                         }
                         gameModeWatchdogFuture?.cancel(false)
                         gameModeWatchdogFuture = null
@@ -518,7 +845,9 @@ class GpuUserService : IAcceleratorService.Stub() {
 
     private fun readThermalStatus(): Int? {
         return try {
-            if (!directory.exists() && !directory.mkdirs()) return null
+            if (!SafeStateDirectory.ensure(directory) ||
+                !SafeStateDirectory.isRegularFileOrAbsent(thermalDump)
+            ) return null
             Os.chmod(directory.absolutePath, 448)
             val process = ProcessBuilder("/system/bin/dumpsys", "thermalservice")
                 .redirectErrorStream(true)
@@ -565,8 +894,10 @@ class GpuUserService : IAcceleratorService.Stub() {
     // it does not exit after the first topResumedActivity record.
     private fun readForeground(): ForegroundResult {
         return try {
-            if (!directory.exists() && !directory.mkdirs()) {
-                return ForegroundResult(null, "無法建立診斷目錄")
+            if (!SafeStateDirectory.ensure(directory) ||
+                !SafeStateDirectory.isRegularFileOrAbsent(foregroundDump)
+            ) {
+                return ForegroundResult(null, "診斷目錄或輸出檔路徑不安全")
             }
             Os.chmod(directory.absolutePath, 448)
             val command = "/system/bin/dumpsys activity activities | " +
@@ -635,7 +966,10 @@ class GpuUserService : IAcceleratorService.Stub() {
                 legacyBackup.exists()
             ) return false
 
-            if (!directory.exists() && !directory.mkdirs()) return false
+            if (!SafeStateDirectory.ensure(directory) ||
+                !SafeStateDirectory.isRegularFileOrAbsent(backup) ||
+                !SafeStateDirectory.isRegularFileOrAbsent(legacyBackup)
+            ) return false
             Os.chmod(directory.absolutePath, 448)
             val payload = listOf(
                 "2",
@@ -647,6 +981,7 @@ class GpuUserService : IAcceleratorService.Stub() {
             val complete = payload + sha256(payload) + "\n"
             val temp = File(directory, "gpu-state-v2.tmp")
             tempFile = temp
+            if (!SafeStateDirectory.isRegularFileOrAbsent(temp)) return false
             if (temp.exists() && !temp.delete()) return false
 
             FileOutputStream(temp).use {
@@ -678,7 +1013,7 @@ class GpuUserService : IAcceleratorService.Stub() {
 
     private fun readBackupFrom(file: File): BackupState? {
         return try {
-            if (!file.isFile) return null
+            if (!SafeStateDirectory.isRegularFileOrAbsent(file) || !file.isFile) return null
             val lines = file.readLines(StandardCharsets.UTF_8)
             if (lines.size != 6 || lines[0] != "2") return null
             val payload = lines.take(5).joinToString("\n", postfix = "\n")
@@ -697,6 +1032,10 @@ class GpuUserService : IAcceleratorService.Stub() {
     }
 
     private fun restoreLocked(): Boolean {
+        if (!stateFilesAreSafe()) {
+            status = "特權狀態目錄或 GPU 備份路徑不安全；拒絕還原"
+            return false
+        }
         if (!hasBackup()) {
             boostActive = false
             return true
@@ -773,7 +1112,7 @@ class GpuUserService : IAcceleratorService.Stub() {
 
     private fun readLegacyBackup(): Pair<String, String>? {
         return try {
-            if (!legacyBackup.isFile) return null
+            if (!SafeStateDirectory.isRegularFileOrAbsent(legacyBackup) || !legacyBackup.isFile) return null
             val lines = legacyBackup.readLines(StandardCharsets.UTF_8)
             if (lines.size != 4 || lines[0] != "1") return null
             val payload = "1\n${lines[1]}\n${lines[2]}\n"

@@ -1,4 +1,4 @@
-# WuWa Smooth Accelerator 1.0.4
+# WuWa Smooth Accelerator 1.0.6-a55-zerofg
 
 ## 幀時間與漏幀率驗收（外部 ADB 工具）
 
@@ -15,6 +15,58 @@ SurfaceFlinger 數據只代表系統呈現端，不等於 UE4 內部 Game Thread
 **目標只有兩件事：畫面銜接順暢、減少遊戲卡頓。**
 
 本專案針對 Samsung Galaxy A55 5G（SM-A5560 / Exynos 1480 / Xclipse 530）與鳴潮 Android 版本開發。開發前必須閱讀 [DEVELOPMENT_RULES.md](DEVELOPMENT_RULES.md)。
+
+
+## ZeroFG Android 原生補幀整合（A55 專用分支）
+
+本分支將原版 [ZeroFG Android](https://github.com/sos19941015/zeroFG-Andriod) 作為唯讀 Git Submodule，固定在 commit `866025de4823af4fa0106a2b8e0836ae33273cda`。保留上游的 ZeroFG 引擎、JNI、Vulkan Session、AHardwareBuffer Bridge、非同步計算／呈現管線與 Volk；本專案不下載或載入 `Lossless.dll`，也不使用 LSFG 插幀演算法。
+
+### 目前整合資料流
+
+```text
+Samsung Galaxy Store 鳴潮（唯一支援目標）
+  → Shizuku UserService（Shell UID 2000）
+  → UID-filtered ScreenCapture / SurfaceControl
+  → HardwareBuffer（Binder callback）
+  → NativeBridge.pushFrame()
+  → AHardwareBuffer import / Vulkan
+  → ZeroFG interpolation
+  → Vulkan SurfaceView
+  → TYPE_ACCESSIBILITY_OVERLAY
+```
+
+- **遊戲版本限定：** 只使用 `com.kurogame.wutheringwaves.samsung`。不支援 Google Play／Global 版，也不會自動回退到其他套件。正式實機測試前仍須在 SM-A5560 查證實際安裝的 package name 與 UID。
+- **背景擷取：** Shizuku UserService 必須使用 `setUid(int|long)` 過濾目標 UID；若目前韌體沒有可用的 UID filter，擷取必須失敗關閉，不允許改用未過濾的全螢幕截圖。
+- **HardwareBuffer 生命週期：** 原生 `pushFrame()` 會取得自己的 AHardwareBuffer 參照，並等待原生工作執行緒完成輸入影格複製後才返回；Binder callback 才能安全關閉來源 HardwareBuffer。
+- **停止安全性：** Shizuku 停止介面會等待擷取執行緒及所有進行中的 Binder callback 退出，逾時上限為 2.5 秒。若未確認停止，不可 detach／destroy Vulkan context。UserService 被要求銷毀時，會先還原 GPU／Game Mode 狀態，再等待最後一個擷取 callback 安全退出。
+- **觸控穿透：** ZeroFG 使用 `TYPE_ACCESSIBILITY_OVERLAY`，搭配 `FLAG_NOT_TOUCHABLE` 與 `FLAG_NOT_FOCUSABLE`。使用者必須手動啟用「WuWa ZeroFG 觸控穿透服務」。此服務不讀取視窗內容、不執行手勢，也不代替遊戲接收輸入；它只負責承載輸出 Surface。這不是普通 `SYSTEM_ALERT_WINDOW` 懸浮窗。
+- **本機運算：** 畫面擷取、Vulkan 處理、ZeroFG 補幀及輸出都在手機本機完成，不把遊戲畫面上傳雲端。
+
+### A55 初始基準（暫定，尚未實機驗證）
+
+- 輸入擷取上限：30 FPS。
+- ZeroFG 倍率：2×；輸出 pacing cap：60 Hz。
+- 原生輸入佇列深度：2，優先降低舊影格排隊。
+- Performance mode 開啟；HDR、強制 FP16、CPU／NPU／GPU 空間超解析先關閉，先驗證最小補幀管線。
+- 這些是第一輪相容性基準，不代表 A55 最佳設定。後續需比較 30／45／60 FPS 擷取、2×／3× 倍率、佇列深度、解析度、GPU 負載與溫度；不可只看生成 FPS。
+
+### 即時控制、節奏與背景通知
+
+- **2×／3×／4× 熱切換：** 透過 ZeroFG 原生 `setMultiplier()` 更新倍率，不需要重建 Vulkan context。初始基準仍是 2×；3×／4× 需要在 A55 實測穩定性與發熱。
+- **Anime Mode：** 可在補幀執行期間切換，針對拍一／拍二／拍三等重複畫格節奏；一般 3D 遊戲可保持關閉。
+- **畫面節奏：** 輸出 pacing cap 初始設為 60 Hz，VSync 週期依目前 Android 顯示器刷新率提供；Shizuku 擷取時間戳僅作為 pacing hint，不取代畫面來源。
+- **HUD 診斷：** 分開顯示擷取回呼數、像素內容不同的獨立畫面數、生成影格數、實際呈現數、原生佇列等待及擷取至呈現平均延遲。擷取回呼數不等於遊戲真實 FPS。
+- **原生診斷：** App 啟動時嘗試啟用原生 crash／log 記錄，檔案位於 App 私有目錄 `zerofg_native_crash.txt` 與 `zerofg_native.log`。
+- **常駐通知：** 使用 Android `specialUse` Foreground Service 顯示 ZeroFG session 狀態；通知權限只在使用者按下開始補幀時詢問。若通知權限遭拒，Android 仍可能在系統的前景服務管理介面顯示該服務，但通知抽屜不一定顯示一般通知。
+
+### 尚待 SM-A5560 實機驗證
+
+- One UI 上 UID-filtered ScreenCapture 隱藏 API 是否可用，以及連續擷取是否穩定。
+- Xclipse 530 的 Vulkan 1.3、`synchronization2`、`shaderStorageImageExtendedFormats`、AHardwareBuffer 格式匯入與 Vulkan WSI／Surface 呈現能力。
+- Accessibility Overlay 是否能在遊戲全螢幕與旋轉後持續觸控穿透。
+- 擷取回呼耗時、原生佇列等待、ZeroFG 計算時間、擷取至顯示延遲、GPU 負載、熱降頻與 15–30 分鐘穩定性。
+
+**CI 成功只代表程式能通過自動化測試與 APK 建置，不代表已在 Samsung A55 上成功擷取、生成或顯示補幀畫面。** 在完成上述實機驗證前，不宣稱支援 Xclipse 530，也不承諾固定 FPS 或零操作延遲。
 
 ## 設計方向
 

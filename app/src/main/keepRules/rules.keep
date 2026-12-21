@@ -10,3 +10,19 @@
 #-keepclassmembers class fqcn.of.javascript.interface.for.webview {
 #   public *;
 #}
+# NativeBridge methods are resolved by their JNI-mangled Java symbol names.
+# The object FQN and every external method must remain unchanged.
+-keep class com.lsfg.android.session.NativeBridge { *; }
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+
+# Shizuku creates the GPU UserService by ComponentName at runtime.
+-keep class com.example.wuwaaccelerator.GpuUserService { *; }
+
+# Keep the AIDL Binder contracts stable across the app and Shizuku process.
+-keep class com.example.wuwaaccelerator.IAcceleratorService$* { *; }
+-keep interface com.example.wuwaaccelerator.IAcceleratorService { *; }
+-keep class com.example.wuwaaccelerator.IScreenCaptureCallback$* { *; }
+-keep interface com.example.wuwaaccelerator.IScreenCaptureCallback { *; }
+-keep class com.example.wuwaaccelerator.ZeroFgAccessibilityService { *; }

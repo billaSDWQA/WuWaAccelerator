@@ -25,7 +25,7 @@
         android:gravity="center"
         android:minHeight="80dp"
         android:padding="16dp"
-        android:text="等待 Shizuku 連線"
+        android:text="等待 Shizuku 與 ZeroFG 初始化"
         android:textSize="15sp" />
 
     <Button
@@ -35,6 +35,62 @@
         android:layout_marginBottom="12dp"
         android:text="啟動順滑加速"
         android:textSize="16sp" />
+
+    <Button
+        android:id="@+id/btn_capture"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:layout_marginBottom="8dp"
+        android:text="開始 ZeroFG 補幀"
+        android:textSize="16sp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="ZeroFG 倍率（運作中可即時切換）"
+        android:textSize="14sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginTop="2dp"
+        android:layout_marginBottom="4dp">
+        <Button
+            android:id="@+id/btn_multiplier_2"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:text="2×" />
+        <Button
+            android:id="@+id/btn_multiplier_3"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:text="3×" />
+        <Button
+            android:id="@+id/btn_multiplier_4"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:text="4×" />
+    </LinearLayout>
+
+    <Switch
+        android:id="@+id/switch_anime_mode"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="8dp"
+        android:text="Anime Mode（動畫重複畫格節奏）" />
+
+    <Button
+        android:id="@+id/btn_capture_stop"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginBottom="12dp"
+        android:text="停止 ZeroFG 補幀"
+        android:textSize="14sp" />
 
     <Button
         android:id="@+id/btn_stop"

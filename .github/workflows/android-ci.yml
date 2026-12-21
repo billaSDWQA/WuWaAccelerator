@@ -6,12 +6,20 @@ on:
     branches:
       - main
       - feature/1.0.0-full-accelerator
+      - feature/shizuku-privileged-capture
+      - feature/a55-samsungstore-zerofg-port
   pull_request:
     branches:
       - main
       - feature/0.8.0-gpu-telemetry
       - feature/0.9.0-sgpu-utilization
+      - feature/1.0.0-full-accelerator
   workflow_dispatch:
+
+# Reuse one run per branch for push + pull_request events.
+concurrency:
+  group: android-ci-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -23,6 +31,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Set up JDK
         uses: actions/setup-java@v4
@@ -36,10 +46,18 @@ jobs:
           packages: platform-tools
 
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
 
       - name: Run frame-pacing tool tests
         run: python3 -m unittest discover -s tools/frame_pacing -p 'test_*.py' -v
+
+      - name: Test ZeroFG hardening patchers
+        run: |
+          python3 -m py_compile tools/patch_zero_fg.py tools/patch_zero_fg_lifecycle.py
+          python3 -m unittest discover -s tools -p 'test_zero_fg_patcher.py' -v
+
+      - name: Apply and verify ZeroFG native hardening
+        run: bash ./gradlew --no-daemon :app:verifyZeroFgHardening --stacktrace
 
       - name: Run unit tests
         run: bash ./gradlew --no-daemon :app:testDebugUnitTest --stacktrace
@@ -58,15 +76,110 @@ jobs:
           RELEASE_APK="$(find app/build/outputs/apk/release -type f -name '*.apk' | sort | head -n 1)"
           test -n "$DEBUG_APK" && test -s "$DEBUG_APK"
           test -n "$RELEASE_APK" && test -s "$RELEASE_APK"
-          sha256sum "$DEBUG_APK" "$RELEASE_APK" | tee app/build/outputs/apk/SHA256SUMS.txt
+          DEBUG_REL="${DEBUG_APK#app/build/outputs/apk/}"
+          RELEASE_REL="${RELEASE_APK#app/build/outputs/apk/}"
+          (
+            cd app/build/outputs/apk
+            sha256sum "$DEBUG_REL" "$RELEASE_REL" | tee SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
 
       - name: Upload debug and release APKs with hashes
         uses: actions/upload-artifact@v4
         with:
-          name: WuWaSmoothAccelerator-1.0.4-apks
+          name: WuWaSmoothAccelerator-1.0.6-a55-zerofg-apks
           path: |
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/release/*.apk
             app/build/outputs/apk/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
+
+  android-emulator-smoke:
+    name: Android emulator smoke test
+    runs-on: ubuntu-latest
+    needs: build-debug
+    timeout-minutes: 45
+    env:
+      # GitHub-hosted Linux runners may lack KVM. Newer emulator versions
+      # require this explicit opt-in before using TCG software CPU emulation.
+      ANDROID_I_WANT_MY_TCG: "yes"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" "cmake;3.22.1" "emulator"
+
+      - name: Diagnose emulator acceleration
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l /dev/kvm || true
+          "$ANDROID_HOME/emulator/emulator" -accel-check || true
+
+
+      # Fail fast before allocating the slow TCG emulator. Keep the command on
+      # one line: android-emulator-runner may execute script lines separately.
+      - name: Download and validate Shizuku before emulator boot
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHIZUKU_APK="$RUNNER_TEMP/shizuku-v13.6.0.apk"
+          curl --fail --location --silent --show-error --retry 3 --retry-all-errors --connect-timeout 15 --max-time 90 "https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku-v13.6.0.r1086.2650830c-release.apk" --output "$SHIZUKU_APK"
+          test -s "$SHIZUKU_APK"
+          unzip -tq "$SHIZUKU_APK"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$SHIZUKU_APK" | grep -q "^package: name='moe.shizuku.privileged.api'"
+          echo "SHIZUKU_APK=$SHIZUKU_APK" >> "$GITHUB_ENV"
+          echo "Shizuku APK downloaded, ZIP integrity checked, and package metadata verified before emulator startup."
+
+      # Build and verify both ABIs before boot so native build/ABI errors do not
+      # waste the emulator's slow software-virtualized startup time.
+      - name: Build and verify emulator-compatible app APK before emulator boot
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ./gradlew --no-daemon :app:assembleDebug --stacktrace
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          unzip -Z1 "$APK" | grep -q '^lib/arm64-v8a/'
+          unzip -Z1 "$APK" | grep -q '^lib/x86_64/'
+          echo "Debug APK contains arm64-v8a and x86_64 native libraries."
+
+      - name: Launch Android 15 emulator and run Activity smoke tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot-save -noaudio -no-boot-anim
+          emulator-boot-timeout: 1200
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            set -x
+            echo "EMULATOR_BOOTED"
+            timeout 180 adb install "$SHIZUKU_APK"
+            timeout 60 adb shell pm path moe.shizuku.privileged.api
+            # Shizuku 13.6.0 starts from its installed nativeLibraryDir, not start.sh.
+            timeout 60 adb shell 'set -eu; apk_path=$(pm path moe.shizuku.privileged.api | head -n 1 | cut -d: -f2-); app_dir=${apk_path%/*}; starter=$(find "$app_dir/lib" -type f -name libshizuku.so 2>/dev/null | head -n 1); test -n "$starter"; test -x "$starter"; echo "Starting Shizuku from $starter"; "$starter" --apk="$apk_path"'
+            echo "SHIZUKU_STARTER_RETURNED"
+            timeout 180 adb install -r app/build/outputs/apk/debug/app-debug.apk
+            timeout 60 adb shell pm grant com.example.wuwaaccelerator moe.shizuku.manager.permission.API_V23
+            echo "APP_INSTALLED_AND_PERMISSION_GRANTED"
+            timeout 1200 bash ./gradlew --no-daemon :app:connectedDebugAndroidTest --stacktrace
+            echo "INSTRUMENTATION_TESTS_COMPLETED"

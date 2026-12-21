@@ -25,6 +25,7 @@ internal class GameFpsInterventionController(
     private val runner: (List<String>, Long) -> String? = ::runCommand
 ) {
     fun apply(): GameFpsResult {
+        if (!safeStatePath()) return GameFpsResult(false, false, "FPS 備份目錄或檔案路徑不安全；拒絕修改")
         if (stateFile.exists()) {
             val prior = restore()
             if (!prior.success) return GameFpsResult(false, false, "舊 FPS 備份尚未還原：" + prior.message)
@@ -68,6 +69,7 @@ internal class GameFpsInterventionController(
     }
 
     fun restore(): GameFpsResult {
+        if (!safeStatePath()) return GameFpsResult(false, false, "FPS 備份目錄或檔案路徑不安全；保留備份")
         if (!stateFile.exists()) return GameFpsResult(true, false, "沒有 FPS intervention 備份")
         val original = readState() ?: return GameFpsResult(false, false, "FPS intervention 備份校驗失敗；保留備份")
         val current = readConfig() ?: return GameFpsResult(false, false, "無法讀回 Performance profile；保留備份")
@@ -91,11 +93,14 @@ internal class GameFpsInterventionController(
 
     private fun writeState(state: GameModeIntervention): Boolean = runCatching {
         val parent = stateFile.parentFile ?: return false
-        if (!parent.exists() && !parent.mkdirs()) return false
+        if (!SafeStateDirectory.ensure(parent) ||
+            !SafeStateDirectory.isRegularFileOrAbsent(stateFile)
+        ) return false
         if (!restrictToOwner(parent, true)) return false
         val payload = "1\n" + state.scaling + "\n" + state.useAngle + "\n" + state.fps + "\n"
         val complete = payload + sha256(payload) + "\n"
         val temp = File(parent, stateFile.name + ".tmp")
+        if (!SafeStateDirectory.isRegularFileOrAbsent(temp)) return false
         if (temp.exists() && !temp.delete()) return false
         FileOutputStream(temp).use { it.write(complete.toByteArray(StandardCharsets.UTF_8)); it.flush(); it.fd.sync() }
         if (!restrictToOwner(temp, false)) { temp.delete(); return false }
@@ -105,9 +110,16 @@ internal class GameFpsInterventionController(
         readState() == state
     }.getOrDefault(false)
 
-    private fun readState(): GameModeIntervention? = readStateFrom(stateFile)
+    private fun safeStatePath(): Boolean {
+        val parent = stateFile.parentFile ?: return false
+        return SafeStateDirectory.ensure(parent) &&
+            SafeStateDirectory.isRegularFileOrAbsent(stateFile)
+    }
+
+    private fun readState(): GameModeIntervention? =
+        if (safeStatePath()) readStateFrom(stateFile) else null
     private fun readStateFrom(file: File): GameModeIntervention? = runCatching {
-        if (!file.isFile) return null
+        if (!SafeStateDirectory.isRegularFileOrAbsent(file) || !file.isFile) return null
         val lines = file.readLines(StandardCharsets.UTF_8)
         if (lines.size != 5 || lines[0] != "1") return null
         val payload = lines.take(4).joinToString("\n", postfix = "\n")
