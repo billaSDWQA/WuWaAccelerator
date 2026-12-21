@@ -100,6 +100,10 @@ class GpuUserService : IAcceleratorService.Stub() {
     private data class ForegroundResult(val packageName: String?, val error: String? = null)
 
     override fun startMonitoring(): Boolean = synchronized(lock) {
+        if (destroyRequested) {
+            status = "UserService 正在銷毀；拒絕重新啟動效能控制"
+            return@synchronized false
+        }
         if (monitoring) {
             status = "Game Mode 控制已啟動；等待鳴潮前景"
             return@synchronized true
