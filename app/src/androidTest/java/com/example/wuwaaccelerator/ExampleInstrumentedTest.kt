@@ -63,10 +63,10 @@ class ExampleInstrumentedTest {
         )
 
         val connected = CountDownLatch(1)
-        @Volatile var remote: IAcceleratorService? = null
+        var remote: IAcceleratorService? = null
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                remote = binder?.let(IAcceleratorService.Stub::asInterface)
+                remote = if (binder != null) IAcceleratorService.Stub.asInterface(binder) else null
                 connected.countDown()
             }
 
@@ -85,8 +85,8 @@ class ExampleInstrumentedTest {
                 connected.await(15, TimeUnit.SECONDS)
             )
             val service = remote
-            assertNotNull("UserService must return its AIDL binder", service)
-            assertTrue("UserService binder must be alive", service!!.asBinder().isBinderAlive)
+                ?: throw AssertionError("UserService must return its AIDL binder")
+            assertTrue("UserService binder must be alive", service.asBinder().isBinderAlive)
 
             val started = service.startMonitoring()
             assertFalse(
