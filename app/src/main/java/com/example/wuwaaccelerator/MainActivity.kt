@@ -563,6 +563,9 @@ class MainActivity : AppCompatActivity() {
                     }
                 } catch (t: Throwable) {
                     runOnUiThread { showStatus("ZeroFG 收到影格但交接原生管線失敗：" + t.message) }
+                    // Propagate the failure across Binder so the privileged
+                    // capture worker stops instead of reporting a false success.
+                    throw t
                 } finally {
                     runCatching { buffer.close() }
                 }
