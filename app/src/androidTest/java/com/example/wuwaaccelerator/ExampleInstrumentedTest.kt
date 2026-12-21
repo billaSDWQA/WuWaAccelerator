@@ -1,6 +1,7 @@
 package com.example.wuwaaccelerator
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
@@ -16,6 +17,21 @@ class ExampleInstrumentedTest {
     fun useAppContext() {
         val appContext = InstrumentationRegistry.getInstrumentation().targetContext
         assertEquals("com.example.wuwaaccelerator", appContext.packageName)
+    }
+
+    @Test
+    fun declaresShizukuApiPermission() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val packageInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_PERMISSIONS
+        )
+        assertTrue(
+            "App manifest must request Shizuku API_V23 permission",
+            packageInfo.requestedPermissions?.contains(
+                "moe.shizuku.manager.permission.API_V23"
+            ) == true
+        )
     }
 
     @Test
