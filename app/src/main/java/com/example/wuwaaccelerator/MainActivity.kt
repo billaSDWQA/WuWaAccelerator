@@ -259,6 +259,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startShizukuCaptureTest() {
+        if (zeroFgStarting || zeroFgReady || zeroFgStopping ||
+            zeroFgCaptureStarting || zeroFgCaptureStarted || foregroundServiceStarting
+        ) {
+            showStatus("ZeroFG 已在啟動或執行中；拒絕重複啟動")
+            return
+        }
+
         val remote = acceleratorService
         if (!serviceBound || remote == null || !remote.asBinder().isBinderAlive) {
             showStatus("Shizuku 服務尚未連線；先按啟動順滑加速完成連線")
@@ -295,10 +302,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        // Mark the asynchronous startup as in-flight before requesting foreground promotion.
+        zeroFgStarting = true
         // Do not create the overlay or Vulkan context until the service confirms
         // that startForeground() actually succeeded.
         if (!startZeroFgForegroundService { promoted ->
                 if (!promoted || isFinishing || isDestroyed) {
+                    zeroFgStarting = false
                     stopZeroFgForegroundService()
                     showStatus("ZeroFG 前景服務未能確認成功啟動；已中止補幀流程")
                     return@startZeroFgForegroundService
@@ -309,6 +319,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         ) {
+            zeroFgStarting = false
             showStatus("無法要求啟動 ZeroFG 常駐通知服務；已中止補幀啟動")
             return
         }

@@ -28,6 +28,7 @@ internal class GameModeController(
     private val runner: (List<String>, Long) -> String? = ::runCommand
 ) {
     fun applyPerformance(): GameModeResult {
+        if (!safeStatePath()) return GameModeResult(false, "Game Mode 備份目錄或檔案路徑不安全；拒絕修改")
         if (stateFile.exists()) {
             val prior = restore()
             if (!prior.success) return GameModeResult(false, "先前 Game Mode 備份尚未還原：${prior.message}")
@@ -58,6 +59,7 @@ internal class GameModeController(
     }
 
     fun restore(): GameModeResult {
+        if (!safeStatePath()) return GameModeResult(false, "Game Mode 備份目錄或檔案路徑不安全；保留備份")
         if (!stateFile.exists()) return GameModeResult(true, "沒有需要還原的 Game Mode")
         val original = runCatching { stateFile.readText().trim() }.getOrNull()
         if (original != "standard" && original != "performance") {
@@ -87,12 +89,21 @@ internal class GameModeController(
         return GameModeParser.parse(output)
     }
 
+    private fun safeStatePath(): Boolean {
+        val parent = stateFile.parentFile ?: return false
+        return SafeStateDirectory.ensure(parent) &&
+            SafeStateDirectory.isRegularFileOrAbsent(stateFile)
+    }
+
     private fun writeState(mode: String): Boolean = runCatching {
         if (mode != "standard" && mode != "performance") return false
         val parent = stateFile.parentFile ?: return false
-        if (!parent.exists() && !parent.mkdirs()) return false
+        if (!SafeStateDirectory.ensure(parent) ||
+            !SafeStateDirectory.isRegularFileOrAbsent(stateFile)
+        ) return false
         if (!restrictToOwner(parent, directory = true)) return false
         val temp = File(parent, stateFile.name + ".tmp")
+        if (!SafeStateDirectory.isRegularFileOrAbsent(temp)) return false
         if (temp.exists() && !temp.delete()) return false
         FileOutputStream(temp).use {
             it.write(mode.toByteArray(StandardCharsets.UTF_8))

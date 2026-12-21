@@ -105,6 +105,21 @@ class GpuUserService : IAcceleratorService.Stub() {
         val lastApplied: String,
         val previousApplied: String
     )
+
+    private fun stateFilesAreSafe(): Boolean {
+        if (!SafeStateDirectory.ensure(directory)) return false
+        val paths = listOf(
+            backup, legacyBackup, foregroundDump, thermalDump,
+            File(directory, "gpu-state-v2.tmp"),
+            File(directory, "game-mode-state"),
+            File(directory, "game-mode-state.tmp"),
+            File(directory, "game-fps-state"),
+            File(directory, "game-fps-state.tmp"),
+            File(directory, "display-refresh-state"),
+            File(directory, "display-refresh-state.tmp")
+        )
+        return paths.all(SafeStateDirectory::isRegularFileOrAbsent)
+    }
     private data class ForegroundResult(val packageName: String?, val error: String? = null)
     private data class RestoreAttempt(val success: Boolean, val message: String)
 
@@ -135,6 +150,10 @@ class GpuUserService : IAcceleratorService.Stub() {
         val uid = Process.myUid()
         if (uid != SHELL_UID && uid != ROOT_UID) {
             status = "UserService 執行身分錯誤：UID=$uid（預期 2000 或 0），拒絕寫入"
+            return@synchronized false
+        }
+        if (!stateFilesAreSafe()) {
+            status = "特權狀態目錄或備份路徑不安全（可能是符號連結）；拒絕啟動"
             return@synchronized false
         }
         val displayRecovery = displayRefreshRateController.restore()
@@ -220,6 +239,9 @@ class GpuUserService : IAcceleratorService.Stub() {
 
     /** Restore only settings owned by this service; caller must hold [lock]. */
     private fun restoreSystemSettingsLocked(): RestoreAttempt {
+        if (!stateFilesAreSafe()) {
+            return RestoreAttempt(false, "特權狀態目錄或備份路徑不安全；拒絕讀寫並保留備份")
+        }
         val gpuRestored = !hasBackup() || restoreLocked()
         val modeRestored = gameModeController.restore()
         val fpsRestored = gameFpsController.restore()
@@ -823,7 +845,9 @@ class GpuUserService : IAcceleratorService.Stub() {
 
     private fun readThermalStatus(): Int? {
         return try {
-            if (!directory.exists() && !directory.mkdirs()) return null
+            if (!SafeStateDirectory.ensure(directory) ||
+                !SafeStateDirectory.isRegularFileOrAbsent(thermalDump)
+            ) return null
             Os.chmod(directory.absolutePath, 448)
             val process = ProcessBuilder("/system/bin/dumpsys", "thermalservice")
                 .redirectErrorStream(true)
@@ -870,8 +894,10 @@ class GpuUserService : IAcceleratorService.Stub() {
     // it does not exit after the first topResumedActivity record.
     private fun readForeground(): ForegroundResult {
         return try {
-            if (!directory.exists() && !directory.mkdirs()) {
-                return ForegroundResult(null, "無法建立診斷目錄")
+            if (!SafeStateDirectory.ensure(directory) ||
+                !SafeStateDirectory.isRegularFileOrAbsent(foregroundDump)
+            ) {
+                return ForegroundResult(null, "診斷目錄或輸出檔路徑不安全")
             }
             Os.chmod(directory.absolutePath, 448)
             val command = "/system/bin/dumpsys activity activities | " +
@@ -940,7 +966,10 @@ class GpuUserService : IAcceleratorService.Stub() {
                 legacyBackup.exists()
             ) return false
 
-            if (!directory.exists() && !directory.mkdirs()) return false
+            if (!SafeStateDirectory.ensure(directory) ||
+                !SafeStateDirectory.isRegularFileOrAbsent(backup) ||
+                !SafeStateDirectory.isRegularFileOrAbsent(legacyBackup)
+            ) return false
             Os.chmod(directory.absolutePath, 448)
             val payload = listOf(
                 "2",
@@ -952,6 +981,7 @@ class GpuUserService : IAcceleratorService.Stub() {
             val complete = payload + sha256(payload) + "\n"
             val temp = File(directory, "gpu-state-v2.tmp")
             tempFile = temp
+            if (!SafeStateDirectory.isRegularFileOrAbsent(temp)) return false
             if (temp.exists() && !temp.delete()) return false
 
             FileOutputStream(temp).use {
@@ -983,7 +1013,7 @@ class GpuUserService : IAcceleratorService.Stub() {
 
     private fun readBackupFrom(file: File): BackupState? {
         return try {
-            if (!file.isFile) return null
+            if (!SafeStateDirectory.isRegularFileOrAbsent(file) || !file.isFile) return null
             val lines = file.readLines(StandardCharsets.UTF_8)
             if (lines.size != 6 || lines[0] != "2") return null
             val payload = lines.take(5).joinToString("\n", postfix = "\n")
@@ -1002,6 +1032,10 @@ class GpuUserService : IAcceleratorService.Stub() {
     }
 
     private fun restoreLocked(): Boolean {
+        if (!stateFilesAreSafe()) {
+            status = "特權狀態目錄或 GPU 備份路徑不安全；拒絕還原"
+            return false
+        }
         if (!hasBackup()) {
             boostActive = false
             return true
@@ -1078,7 +1112,7 @@ class GpuUserService : IAcceleratorService.Stub() {
 
     private fun readLegacyBackup(): Pair<String, String>? {
         return try {
-            if (!legacyBackup.isFile) return null
+            if (!SafeStateDirectory.isRegularFileOrAbsent(legacyBackup) || !legacyBackup.isFile) return null
             val lines = legacyBackup.readLines(StandardCharsets.UTF_8)
             if (lines.size != 4 || lines[0] != "1") return null
             val payload = "1\n${lines[1]}\n${lines[2]}\n"

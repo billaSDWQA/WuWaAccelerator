@@ -34,6 +34,7 @@ internal class DisplayRefreshRateController(
     )
 
     fun apply(): DisplayRefreshResult {
+        if (!safeStatePath()) return DisplayRefreshResult(false, false, "螢幕刷新率備份目錄或檔案路徑不安全；拒絕修改")
         if (stateFile.exists()) {
             val previous = restore()
             if (!previous.success) {
@@ -83,6 +84,7 @@ internal class DisplayRefreshRateController(
     }
 
     fun restore(): DisplayRefreshResult {
+        if (!safeStatePath()) return DisplayRefreshResult(false, false, "螢幕刷新率備份目錄或檔案路徑不安全；保留備份")
         if (!stateFile.exists()) {
             return DisplayRefreshResult(true, false, "沒有螢幕刷新率備份")
         }
@@ -150,7 +152,9 @@ internal class DisplayRefreshRateController(
 
     private fun writeState(state: State): Boolean = runCatching {
         val parent = stateFile.parentFile ?: return false
-        if (!parent.exists() && !parent.mkdirs()) return false
+        if (!SafeStateDirectory.ensure(parent) ||
+            !SafeStateDirectory.isRegularFileOrAbsent(stateFile)
+        ) return false
         if (!restrictToOwner(parent, directory = true)) return false
         val payload = listOf(
             "1",
@@ -162,6 +166,7 @@ internal class DisplayRefreshRateController(
         ).joinToString("\n", postfix = "\n")
         val complete = payload + sha256(payload) + "\n"
         val temp = File(parent, stateFile.name + ".tmp")
+        if (!SafeStateDirectory.isRegularFileOrAbsent(temp)) return false
         if (temp.exists() && !temp.delete()) return false
         FileOutputStream(temp).use {
             it.write(complete.toByteArray(StandardCharsets.UTF_8))
@@ -195,10 +200,17 @@ internal class DisplayRefreshRateController(
         return readable && writable && executable
     }
 
-    private fun readState(): State? = readStateFrom(stateFile)
+    private fun safeStatePath(): Boolean {
+        val parent = stateFile.parentFile ?: return false
+        return SafeStateDirectory.ensure(parent) &&
+            SafeStateDirectory.isRegularFileOrAbsent(stateFile)
+    }
+
+    private fun readState(): State? =
+        if (safeStatePath()) readStateFrom(stateFile) else null
 
     private fun readStateFrom(file: File): State? = runCatching {
-        if (!file.isFile) return null
+        if (!SafeStateDirectory.isRegularFileOrAbsent(file) || !file.isFile) return null
         val lines = file.readLines(StandardCharsets.UTF_8)
         if (lines.size != 7 || lines[0] != "1" || lines[4] != TARGET_VALUE || lines[5] != TARGET_VALUE) return null
         val payload = lines.take(6).joinToString("\n", postfix = "\n")
