@@ -1,4 +1,4 @@
-# WuWa Smooth Accelerator 1.0.4
+# WuWa Smooth Accelerator 1.0.6-a55-zerofg
 
 ## 幀時間與漏幀率驗收（外部 ADB 工具）
 
@@ -17,17 +17,47 @@ SurfaceFlinger 數據只代表系統呈現端，不等於 UE4 內部 Game Thread
 本專案針對 Samsung Galaxy A55 5G（SM-A5560 / Exynos 1480 / Xclipse 530）與鳴潮 Android 版本開發。開發前必須閱讀 [DEVELOPMENT_RULES.md](DEVELOPMENT_RULES.md)。
 
 
-## Shizuku UID-filtered capture prototype
+## ZeroFG Android 原生補幀整合（A55 專用分支）
 
-The `feature/shizuku-privileged-capture` branch adds an experimental capture path inside the Shizuku UserService:
+本分支將原版 [ZeroFG Android](https://github.com/sos19941015/zeroFG-Andriod) 作為唯讀 Git Submodule，固定在 commit `866025de4823af4fa0106a2b8e0836ae33273cda`。保留上游的 ZeroFG 引擎、JNI、Vulkan Session、AHardwareBuffer Bridge、非同步計算／呈現管線與 Volk；本專案不下載或載入 `Lossless.dll`，也不使用 LSFG 插幀演算法。
 
-- The Activity resolves the installed Wuthering Waves package UID (Samsung Store package first, Global package second).
-- The Shizuku UserService verifies its process UID is shell (2000) or root (0), then reflectively probes Android's hidden `ScreenCapture` / `SurfaceControl` APIs.
-- A UID filter is mandatory. If the platform does not expose a usable `setUid(int|long)` builder method, capture fails closed; it never falls back to an unfiltered screenshot.
-- The UI's **測試 Shizuku 特權擷取** action streams HardwareBuffer frames to a diagnostic callback and counts received frames. **停止畫面擷取測試** stops the loop.
-- The backend searches both public and declared methods, which addresses one concrete reflection gap in the reference implementation. The target A55 / One UI build still needs device validation.
+### 目前整合資料流
 
-This is a capture-path prototype, not completed frame generation. The current diagnostic callback closes received buffers; it does not feed ZeroFG or another interpolation engine. A successful capture test proves Shizuku can obtain UID-filtered buffers on that firmware, not that generated frames are being displayed or that latency is acceptable. If the backend fails, preserve the full exception in the status output and do not silently switch to MediaProjection.
+```text
+Samsung Galaxy Store 鳴潮（唯一支援目標）
+  → Shizuku UserService（Shell UID 2000）
+  → UID-filtered ScreenCapture / SurfaceControl
+  → HardwareBuffer（Binder callback）
+  → NativeBridge.pushFrame()
+  → AHardwareBuffer import / Vulkan
+  → ZeroFG interpolation
+  → Vulkan SurfaceView
+  → TYPE_ACCESSIBILITY_OVERLAY
+```
+
+- **遊戲版本限定：** 只使用 `com.kurogame.wutheringwaves.samsung`。不支援 Google Play／Global 版，也不會自動回退到其他套件。正式實機測試前仍須在 SM-A5560 查證實際安裝的 package name 與 UID。
+- **背景擷取：** Shizuku UserService 必須使用 `setUid(int|long)` 過濾目標 UID；若目前韌體沒有可用的 UID filter，擷取必須失敗關閉，不允許改用未過濾的全螢幕截圖。
+- **HardwareBuffer 生命週期：** 原生 `pushFrame()` 會取得自己的 AHardwareBuffer 參照，並等待原生工作執行緒完成輸入影格複製後才返回；Binder callback 才能安全關閉來源 HardwareBuffer。
+- **停止安全性：** Shizuku 停止介面會等待擷取執行緒及所有進行中的 Binder callback 退出，逾時上限為 2.5 秒。若未確認停止，不可 detach／destroy Vulkan context。UserService 被要求銷毀時，會先還原 GPU／Game Mode 狀態，再等待最後一個擷取 callback 安全退出。
+- **觸控穿透：** ZeroFG 使用 `TYPE_ACCESSIBILITY_OVERLAY`，搭配 `FLAG_NOT_TOUCHABLE` 與 `FLAG_NOT_FOCUSABLE`。使用者必須手動啟用「WuWa ZeroFG 觸控穿透服務」。此服務不讀取視窗內容、不執行手勢，也不代替遊戲接收輸入；它只負責承載輸出 Surface。這不是普通 `SYSTEM_ALERT_WINDOW` 懸浮窗。
+- **本機運算：** 畫面擷取、Vulkan 處理、ZeroFG 補幀及輸出都在手機本機完成，不把遊戲畫面上傳雲端。
+
+### A55 初始基準（暫定，尚未實機驗證）
+
+- 輸入擷取上限：30 FPS。
+- ZeroFG 倍率：2×；輸出 pacing cap：60 Hz。
+- 原生輸入佇列深度：2，優先降低舊影格排隊。
+- Performance mode 開啟；HDR、強制 FP16、CPU／NPU／GPU 空間超解析先關閉，先驗證最小補幀管線。
+- 這些是第一輪相容性基準，不代表 A55 最佳設定。後續需比較 30／45／60 FPS 擷取、2×／3× 倍率、佇列深度、解析度、GPU 負載與溫度；不可只看生成 FPS。
+
+### 尚待 SM-A5560 實機驗證
+
+- One UI 上 UID-filtered ScreenCapture 隱藏 API 是否可用，以及連續擷取是否穩定。
+- Xclipse 530 的 Vulkan 1.3、`synchronization2`、`shaderStorageImageExtendedFormats`、AHardwareBuffer 格式匯入與 Vulkan WSI／Surface 呈現能力。
+- Accessibility Overlay 是否能在遊戲全螢幕與旋轉後持續觸控穿透。
+- 擷取回呼耗時、原生佇列等待、ZeroFG 計算時間、擷取至顯示延遲、GPU 負載、熱降頻與 15–30 分鐘穩定性。
+
+**CI 成功只代表程式能通過自動化測試與 APK 建置，不代表已在 Samsung A55 上成功擷取、生成或顯示補幀畫面。** 在完成上述實機驗證前，不宣稱支援 Xclipse 530，也不承諾固定 FPS 或零操作延遲。
 
 ## 設計方向
 
