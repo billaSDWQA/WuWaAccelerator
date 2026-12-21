@@ -477,25 +477,23 @@ bool initInSlotImageLayout(VkImage image) {
     });
     return refCount == 0;
 }""", "Return failure on slot-reclaim timeout instead of allowing a data race"),
-("app/src/main/cpp/lsfg_render_loop.cpp", """        reclaimSlotIfBusy(false, static_cast<size_t>(newSlot));
-        const bool copied = processRealFrameIntoSlot(ahb, temporaryImport, imported, newSlot);""", """        if (!reclaimSlotIfBusy(false, static_cast<size_t>(newSlot))) {
+("app/src/main/cpp/lsfg_render_loop.cpp", """        reclaimSlotIfBusy(false, static_cast<size_t>(newSlot));""", """        if (!reclaimSlotIfBusy(false, static_cast<size_t>(newSlot))) {
             destroyAhbImage(g.vk, temporaryImport);
             AHardwareBuffer_release(ahb);
             continue;
-        }
-        const bool copied = processRealFrameIntoSlot(ahb, temporaryImport, imported, newSlot);""", "Drop an input frame rather than overwrite an actively presented slot"),
+        }""", "Drop an input frame rather than overwrite an actively presented slot"),
 ("app/src/main/cpp/lsfg_render_loop.cpp", """                        reclaimSlotIfBusy(true, outIdx);
-                        const bool generated = generateSingleFrame(prevSlot, newSlot, outIdx, midpointTs);""", """                        if (!reclaimSlotIfBusy(true, outIdx)) {
+                        if (generateSingleFrame(prevSlot, newSlot, outIdx, sample.phase)) {""", """                        if (!reclaimSlotIfBusy(true, outIdx)) {
                             g.lateMidpointsTotal.fetch_add(1, std::memory_order_relaxed);
                             continue;
                         }
-                        const bool generated = generateSingleFrame(prevSlot, newSlot, outIdx, midpointTs);""", "Skip an anime-mode output frame if its slot is still in use"),
+                        if (generateSingleFrame(prevSlot, newSlot, outIdx, sample.phase)) {""", "Skip an anime-mode output frame if its slot is still in use"),
 ("app/src/main/cpp/lsfg_render_loop.cpp", """                reclaimSlotIfBusy(true, outIdx);
-                const bool generated = generateSingleFrame(prevSlot, newSlot, outIdx, midpointTs);""", """                if (!reclaimSlotIfBusy(true, outIdx)) {
+                if (generateSingleFrame(prevSlot, newSlot, outIdx, phase)) {""", """                if (!reclaimSlotIfBusy(true, outIdx)) {
                     g.lateMidpointsTotal.fetch_add(1, std::memory_order_relaxed);
                     continue;
                 }
-                const bool generated = generateSingleFrame(prevSlot, newSlot, outIdx, midpointTs);""", "Skip a normal output frame if its slot is still in use"),
+                if (generateSingleFrame(prevSlot, newSlot, outIdx, phase)) {""", "Skip a normal output frame if its slot is still in use"),
 ("app/src/main/cpp/lsfg_render_loop.cpp", """    constexpr VkFormatFeatureFlags required =
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
         VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT;""", """    constexpr VkFormatFeatureFlags required =
