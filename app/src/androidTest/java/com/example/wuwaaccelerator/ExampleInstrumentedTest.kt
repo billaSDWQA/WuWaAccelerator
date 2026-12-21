@@ -1,9 +1,14 @@
 package com.example.wuwaaccelerator
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.view.View
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.widget.Button
 import android.widget.TextView
 import androidx.test.platform.app.InstrumentationRegistry
@@ -48,6 +53,47 @@ class ExampleInstrumentedTest {
                 "moe.shizuku.manager.permission.API_V23"
             ) == true
         )
+    }
+
+
+    @Test
+    fun foregroundServiceReportsSuccessfulPromotionBeforeSessionUse() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val ready = CountDownLatch(1)
+        var promoted = false
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == ZeroFgForegroundService.ACTION_PROMOTION_RESULT) {
+                    promoted = intent.getBooleanExtra(
+                        ZeroFgForegroundService.EXTRA_PROMOTED,
+                        false
+                    )
+                    ready.countDown()
+                }
+            }
+        }
+        val filter = IntentFilter(ZeroFgForegroundService.ACTION_PROMOTION_RESULT)
+
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                context.registerReceiver(receiver, filter)
+            }
+            context.startForegroundService(
+                Intent(context, ZeroFgForegroundService::class.java)
+            )
+            assertTrue(
+                "Foreground service must report promotion within 8 seconds",
+                ready.await(8, TimeUnit.SECONDS)
+            )
+            assertTrue("startForeground() must succeed before ZeroFG session proceeds", promoted)
+        } finally {
+            runCatching { context.unregisterReceiver(receiver) }
+            context.stopService(Intent(context, ZeroFgForegroundService::class.java))
+        }
     }
 
     @Test
