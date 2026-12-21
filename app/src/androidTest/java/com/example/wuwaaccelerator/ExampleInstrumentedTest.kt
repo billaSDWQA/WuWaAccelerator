@@ -138,12 +138,12 @@ class ExampleInstrumentedTest {
         val filter = IntentFilter(ZeroFgForegroundService.ACTION_PROMOTION_RESULT)
 
         try {
-            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                context.registerReceiver(receiver, filter)
-            }
+            androidx.core.content.ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             context.startForegroundService(
                 Intent(context, ZeroFgForegroundService::class.java)
             )
