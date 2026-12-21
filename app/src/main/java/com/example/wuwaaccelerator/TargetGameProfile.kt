@@ -26,7 +26,7 @@ internal object TargetGameProfile {
      */
     fun parseShellPackageUid(output: String?): Int? {
         if (output.isNullOrBlank()) return null
-        val uidPattern = Regex("""(?:^|\\s)uid:(\\d+)(?:\\s|$)""")
+        val uidPattern = Regex("""(?:^|\s)uid:(\d+)(?:\s|$)""")
         val matches = output.lineSequence().mapNotNull { raw ->
             val line = raw.trim()
             if (!line.startsWith("package:$PACKAGE_NAME ")) return@mapNotNull null
