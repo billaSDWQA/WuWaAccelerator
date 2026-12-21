@@ -1,15 +1,20 @@
 package com.example.wuwaaccelerator
 
 import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Point
 import android.hardware.HardwareBuffer
 import android.os.Bundle
 import android.os.IBinder
+import android.provider.Settings
+import android.view.Surface
 import android.widget.Button
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import com.lsfg.android.session.NativeBridge
 import rikka.shizuku.Shizuku
 import kotlin.concurrent.thread
 import java.util.concurrent.atomic.AtomicLong
@@ -25,6 +30,11 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var serviceBound = false
     private var bindingInProgress = false
     private val capturedFrames = AtomicLong(0)
+    @Volatile private var zeroFgReady = false
+    @Volatile private var zeroFgStarting = false
+    @Volatile private var zeroFgWidth = 0
+    @Volatile private var zeroFgHeight = 0
+    private var zeroFgOverlay: ZeroFgOverlayController? = null
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(
@@ -122,6 +132,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         runCatching { acceleratorService?.stopScreenCapture() }
+        stopZeroFgPipeline()
         Shizuku.removeRequestPermissionResultListener(permissionResultListener)
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
@@ -201,6 +212,17 @@ class MainActivity : AppCompatActivity() {
             connectAndStart()
             return
         }
+        if (!Settings.canDrawOverlays(this)) {
+            showStatus("請先允許「顯示在其他應用程式上層」，返回後再次啟動 ZeroFG")
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+            )
+            return
+        }
+
         val targetUid = TargetGameProfile.resolveUid { packageName ->
             packageManager.getApplicationInfo(packageName, 0).uid
         }
@@ -208,20 +230,140 @@ class MainActivity : AppCompatActivity() {
             showStatus("找不到 Samsung Galaxy Store 版鳴潮；不會切換或擷取 Google Play 版")
             return
         }
-        val gamePackage = TargetGameProfile.PACKAGE_NAME
-        val size = Point()
-        @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getRealSize(size)
+
+        stopZeroFgPipeline()
+        capturedFrames.set(0)
+        val overlay = ZeroFgOverlayController(
+            context = this,
+            onSurfaceChanged = { surface, width, height ->
+                onZeroFgSurfaceChanged(remote, targetUid, TargetGameProfile.PACKAGE_NAME, surface, width, height)
+            },
+            onSurfaceDestroyed = {
+                zeroFgReady = false
+                zeroFgStarting = false
+                if (zeroFgWidth > 0 && zeroFgHeight > 0) {
+                    runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
+                }
+            }
+        )
+        zeroFgOverlay = overlay
+        if (!overlay.show()) {
+            zeroFgOverlay = null
+            showStatus("無法建立觸控穿透輸出層；請確認 Android 懸浮視窗權限")
+        } else {
+            showStatus("ZeroFG 輸出層已建立，正在初始化 Vulkan…")
+        }
+    }
+
+    private fun onZeroFgSurfaceChanged(
+        remote: IAcceleratorService,
+        targetUid: Int,
+        gamePackage: String,
+        surface: Surface,
+        width: Int,
+        height: Int
+    ) {
+        if (width <= 0 || height <= 0) return
+        runCatching { NativeBridge.setOutputSurface(surface, width, height) }
+            .onFailure {
+                runOnUiThread { showStatus("ZeroFG 輸出 Surface 初始化失敗：\${it.message}") }
+                return
+            }
+
+        if (zeroFgReady && width == zeroFgWidth && height == zeroFgHeight) return
+        if (zeroFgStarting) return
+
+        zeroFgStarting = true
+        val needsRestart = zeroFgWidth != 0 && (zeroFgWidth != width || zeroFgHeight != height)
+        if (needsRestart) {
+            runCatching { remote.stopScreenCapture() }
+            zeroFgReady = false
+            runCatching { NativeBridge.destroyContext() }
+        }
+        zeroFgWidth = width
+        zeroFgHeight = height
+
+        thread(name = "WuWa-ZeroFG-Init") {
+            val result = runCatching {
+                NativeBridge.initContext(
+                    cacheDir.absolutePath,
+                    width,
+                    height,
+                    2,
+                    1.0f,
+                    true,
+                    false,
+                    true,
+                    false,
+                    false, 0, 2, 0.0f, 0.0f, 0.0f, false,
+                    false, 0, 0.0f, 1.0f, 0.0f, 0.0f,
+                    false, 0, 0, 1.0f, 0.0f, 0.0f,
+                    60,
+                    0.125f, 4.0f, 2.0f,
+                    2
+                )
+            }.getOrElse { -999 }
+
+            runOnUiThread {
+                zeroFgStarting = false
+                if (isFinishing || isDestroyed) {
+                    runCatching { NativeBridge.destroyContext() }
+                    return@runOnUiThread
+                }
+                if (result != 0) {
+                    zeroFgReady = false
+                    showStatus(
+                        if (result == 1) {
+                            "ZeroFG 未啟動：此 GPU／Vulkan 組態未通過補幀能力檢查（code=$result）"
+                        } else {
+                            "ZeroFG Vulkan 初始化失敗（code=$result）；不會假裝成補幀成功"
+                        }
+                    )
+                    runCatching { NativeBridge.destroyContext() }
+                    return@runOnUiThread
+                }
+
+                zeroFgReady = true
+                startNativeShizukuCapture(remote, targetUid, gamePackage, width, height)
+                showStatus("ZeroFG 已初始化；正在等待 Samsung Store 版鳴潮畫面")
+            }
+        }
+    }
+
+    private fun startNativeShizukuCapture(
+        remote: IAcceleratorService,
+        targetUid: Int,
+        gamePackage: String,
+        width: Int,
+        height: Int
+    ) {
         capturedFrames.set(0)
         val callback = object : IScreenCaptureCallback.Stub() {
             override fun onFrame(buffer: HardwareBuffer, timestampNs: Long) {
+                try {
+                    if (zeroFgReady) {
+                        NativeBridge.pushFrame(buffer, timestampNs)
+                    }
+                } catch (t: Throwable) {
+                    runOnUiThread { showStatus("ZeroFG 收到影格但交接原生管線失敗：\${t.message}") }
+                } finally {
+                    runCatching { buffer.close() }
+                }
+
                 val count = capturedFrames.incrementAndGet()
-                val frameInfo = "${buffer.width}x${buffer.height} fmt=${buffer.format}"
-                runCatching { buffer.close() }
                 if (count == 1L || count % 30L == 0L) {
+                    val generated = runCatching { NativeBridge.getGeneratedFrameCount() }.getOrDefault(0L)
+                    val posted = runCatching { NativeBridge.getPostedFrameCount() }.getOrDefault(0L)
+                    val latency = runCatching { NativeBridge.getAverageLatencyMs() }.getOrDefault(0.0)
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
-                            showStatus("Shizuku 特權擷取測試中\n套件：$gamePackage\n目標 UID：$targetUid\n已收到：$count 張\n緩衝區：$frameInfo")
+                            showStatus(
+                                "ZeroFG 本機補幀管線運作中\n" +
+                                    "目標：$gamePackage（UID $targetUid）\n" +
+                                    "擷取：$count 張｜生成：$generated 張｜呈現：$posted 張\n" +
+                                    "原生擷取至呈現平均：\${"%.2f".format(latency)} ms\n" +
+                                    "輸入：\${width}x$height"
+                            )
                         }
                     }
                 }
@@ -231,28 +373,50 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread { showStatus("Shizuku 擷取錯誤：" + (message ?: "未知錯誤")) }
             }
         }
+
         thread(name = "WuWa-Capture-Start") {
             val started = runCatching {
-                remote.startScreenCapture(targetUid, size.x, size.y, 30, callback)
+                remote.startScreenCapture(targetUid, width, height, 30, callback)
             }.getOrElse {
                 runOnUiThread { showStatus("呼叫 Shizuku 擷取失敗：" + it.message) }
                 false
             }
-            val detail = runCatching { remote.getScreenCaptureStatus() }.getOrDefault("無法讀取擷取狀態")
-            runOnUiThread { showStatus(if (started) detail else "無法啟動特權擷取：" + detail) }
+            val detail = runCatching { remote.getScreenCaptureStatus() }
+                .getOrDefault("無法讀取擷取狀態")
+            runOnUiThread {
+                showStatus(if (started) "ZeroFG 已連接 Shizuku；$detail" else "無法啟動 Shizuku 擷取：$detail")
+            }
         }
+    }
+
+    private fun stopZeroFgPipeline() {
+        zeroFgReady = false
+        zeroFgStarting = false
+        val hadNativeState = zeroFgWidth > 0 && zeroFgHeight > 0
+        if (hadNativeState) {
+            runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
+            runCatching { NativeBridge.destroyContext() }
+        }
+        zeroFgWidth = 0
+        zeroFgHeight = 0
+        zeroFgOverlay?.close()
+        zeroFgOverlay = null
     }
 
     private fun stopShizukuCaptureTest() {
         val remote = acceleratorService
         if (!serviceBound || remote == null) {
-            showStatus("Shizuku 服務尚未連線")
+            stopZeroFgPipeline()
+            showStatus("Shizuku 服務尚未連線；ZeroFG 輸出層已關閉")
             return
         }
         thread(name = "WuWa-Capture-Stop") {
             runCatching { remote.stopScreenCapture() }
             val detail = runCatching { remote.getScreenCaptureStatus() }.getOrDefault("已送出停止要求")
-            runOnUiThread { showStatus(detail) }
+            runOnUiThread {
+                stopZeroFgPipeline()
+                showStatus("$detail；ZeroFG 已停止")
+            }
         }
     }
 
@@ -263,7 +427,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        showStatus("正在停止擷取、停止加速並還原原始 Game Mode…")
+        showStatus("正在停止擷取、停止 ZeroFG、停止加速並還原原始 Game Mode…")
+        stopZeroFgPipeline()
         thread(name = "WuWa-Service-Stop") {
             runCatching { remote.stopScreenCapture() }
             val restored = runCatching { remote.stopAndRestore() }.getOrDefault(false)

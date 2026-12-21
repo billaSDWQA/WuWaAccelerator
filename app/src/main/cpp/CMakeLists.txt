@@ -17,4 +17,4 @@ if(NOT EXISTS "${ZEROFG_NATIVE_CMAKE}")
 endif()
 
 add_subdirectory("${ZEROFG_ANDROID_ROOT}/app/src/main/cpp" zeroFG-Android-native)
-set_target_properties(lsfg-android PROPERTIES OUTPUT_NAME "zerofg-android")
+set_target_properties(lsfg-android PROPERTIES OUTPUT_NAME "zerofg_android")
