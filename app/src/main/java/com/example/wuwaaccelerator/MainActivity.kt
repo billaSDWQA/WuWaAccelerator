@@ -201,13 +201,14 @@ class MainActivity : AppCompatActivity() {
             connectAndStart()
             return
         }
-        val gamePackage = listOf("com.kurogame.wutheringwaves.samsung", "com.kurogame.wutheringwaves.global")
-            .firstOrNull { name -> runCatching { packageManager.getApplicationInfo(name, 0) }.isSuccess }
-        if (gamePackage == null) {
-            showStatus("找不到鳴潮安裝包；無法取得目標 UID")
+        val targetUid = TargetGameProfile.resolveUid { packageName ->
+            packageManager.getApplicationInfo(packageName, 0).uid
+        }
+        if (targetUid == null) {
+            showStatus("找不到 Samsung Galaxy Store 版鳴潮；不會切換或擷取 Google Play 版")
             return
         }
-        val targetUid = packageManager.getApplicationInfo(gamePackage, 0).uid
+        val gamePackage = TargetGameProfile.PACKAGE_NAME
         val size = Point()
         @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getRealSize(size)

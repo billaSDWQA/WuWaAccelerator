@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
 class GpuUserService : IAcceleratorService.Stub() {
 
     companion object {
-        private const val GAME = "com.kurogame.wutheringwaves.global"
+        private const val GAME = TargetGameProfile.PACKAGE_NAME
         private const val NODE = "/sys/class/devfreq/10e00000.sgpu"
         private const val MIN_NODE = "$NODE/interface/min_freq"
         private const val MAX_NODE = "$NODE/max_freq"
