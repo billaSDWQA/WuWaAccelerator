@@ -151,6 +151,7 @@ internal class DisplayRefreshRateController(
     private fun writeState(state: State): Boolean = runCatching {
         val parent = stateFile.parentFile ?: return false
         if (!parent.exists() && !parent.mkdirs()) return false
+        if (!restrictToOwner(parent, directory = true)) return false
         val payload = listOf(
             "1",
             state.fingerprint,
@@ -183,6 +184,16 @@ internal class DisplayRefreshRateController(
         if (!stateFile.setReadable(true, true) || !stateFile.setWritable(true, true)) return false
         readState() == state
     }.getOrDefault(false)
+
+    private fun restrictToOwner(file: File, directory: Boolean): Boolean {
+        file.setReadable(false, false)
+        file.setWritable(false, false)
+        file.setExecutable(false, false)
+        val readable = file.setReadable(true, true)
+        val writable = file.setWritable(true, true)
+        val executable = !directory || file.setExecutable(true, true)
+        return readable && writable && executable
+    }
 
     private fun readState(): State? = readStateFrom(stateFile)
 
