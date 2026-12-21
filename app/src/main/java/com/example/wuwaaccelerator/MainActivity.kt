@@ -757,7 +757,7 @@ class MainActivity : AppCompatActivity() {
                         serviceBound = false
                         bindingInProgress = false
                     } else {
-                        showStatus("$currentStatus；服務與備份保留，會繼續嘗試還原")
+                        showStatus("$currentStatus；尚未確認完整停止。若狀態顯示系統設定自動重試，請稍後重新整理；若擷取回呼仍未退出，請重新連線後再次按停止")
                     }
                 }
             }
