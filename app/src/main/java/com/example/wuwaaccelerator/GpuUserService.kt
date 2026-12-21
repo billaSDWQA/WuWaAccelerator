@@ -40,9 +40,11 @@ class GpuUserService : IAcceleratorService.Stub() {
         private const val ROOT_UID = 0
         private const val UNKNOWN_LIMIT = 3
         private const val EXIT_LIMIT = 2
+        private const val CAPTURE_STOP_TIMEOUT_MS = 2500L
     }
 
     private val lock = Any()
+    private val screenCaptureLock = Any()
     private val scheduler: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { Thread(it, "WuWa-GPU-Control").apply { isDaemon = true } }
     private val systemQueryExecutor = Executors.newFixedThreadPool(2) { Thread(it, "WuWa-System-Query").apply { isDaemon = true } }
@@ -177,79 +179,139 @@ class GpuUserService : IAcceleratorService.Stub() {
             return false
         }
         if (targetUid <= 0 || width !in 1..4096 || height !in 1..4096 || maxFps !in 1..120) {
-            screenCaptureStatus = "擷取參數無效：targetUid=$targetUid size=${width}x$height fps=$maxFps"
+            screenCaptureStatus = "擷取參數無效：targetUid=$targetUid size=$width x $height fps=$maxFps"
             return false
         }
-        stopScreenCapture()
+
+        // An earlier callback may still be blocked in NativeBridge.pushFrame().
+        // Never overlap capture workers or let Vulkan teardown race that callback.
+        if (!stopScreenCapture()) {
+            screenCaptureStatus = "先前擷取回呼尚未完成；拒絕建立第二個擷取執行緒"
+            return false
+        }
+
         val backend = try {
             PrivilegedScreenCapture(width, height, targetUid)
         } catch (t: Throwable) {
             val root = t.cause ?: t
-            screenCaptureStatus = "Shizuku 特權擷取初始化失敗：${root.javaClass.simpleName}: ${root.message}"
+            screenCaptureStatus = "Shizuku 特權擷取初始化失敗：" + root.javaClass.simpleName + ": " + root.message
             return false
         }
 
         val periodNs = 1_000_000_000L / maxFps
-        screenCaptureRunning = true
-        screenCaptureStatus = "Shizuku 擷取已啟動：shell UID=$callerUid，目標 UID=$targetUid，${width}x$height，最高 $maxFps FPS"
-        screenCaptureThread = Thread({
+        val worker = Thread({
             var frames = 0L
             var lastErrorAt = 0L
-            while (screenCaptureRunning && !Thread.currentThread().isInterrupted) {
-                val started = System.nanoTime()
-                var buffer: HardwareBuffer? = null
-                try {
-                    buffer = backend.captureHardwareBuffer()
-                    if (buffer != null) {
-                        callback.onFrame(buffer, System.nanoTime())
-                        frames++
-                        if (frames == 1L || frames % 60L == 0L) {
-                            screenCaptureStatus = "Shizuku 正在擷取：已送出 $frames 張，目標 UID=$targetUid"
-                        }
-                    } else if (SystemClock.elapsedRealtime() - lastErrorAt > 3000L) {
-                        lastErrorAt = SystemClock.elapsedRealtime()
-                        screenCaptureStatus = "擷取 API 有回應，但目前沒有回傳畫面緩衝區"
-                    }
-                } catch (t: Throwable) {
-                    val root = t.cause ?: t
-                    screenCaptureStatus = "Shizuku 擷取中斷：${root.javaClass.simpleName}: ${root.message}"
-                    runCatching { callback.onError(screenCaptureStatus) }
-                    screenCaptureRunning = false
-                } finally {
-                    runCatching { buffer?.close() }
-                }
-                val remaining = periodNs - (System.nanoTime() - started)
-                if (remaining > 0L && screenCaptureRunning) {
+            try {
+                while (screenCaptureRunning && !Thread.currentThread().isInterrupted) {
+                    val started = System.nanoTime()
+                    var buffer: HardwareBuffer? = null
                     try {
-                        Thread.sleep(remaining / 1_000_000L, (remaining % 1_000_000L).toInt())
-                    } catch (_: InterruptedException) {
-                        break
+                        buffer = backend.captureHardwareBuffer()
+                        if (buffer != null) {
+                            callback.onFrame(buffer, System.nanoTime())
+                            frames++
+                            if (frames == 1L || frames % 60L == 0L) {
+                                screenCaptureStatus = "Shizuku 正在擷取：已送出 $frames 張，目標 UID=$targetUid"
+                            }
+                        } else if (SystemClock.elapsedRealtime() - lastErrorAt > 3000L) {
+                            lastErrorAt = SystemClock.elapsedRealtime()
+                            screenCaptureStatus = "擷取 API 有回應，但目前沒有回傳畫面緩衝區"
+                        }
+                    } catch (t: Throwable) {
+                        val root = t.cause ?: t
+                        screenCaptureStatus = "Shizuku 擷取中斷：" + root.javaClass.simpleName + ": " + root.message
+                        runCatching { callback.onError(screenCaptureStatus) }
+                        screenCaptureRunning = false
+                    } finally {
+                        runCatching { buffer?.close() }
+                    }
+
+                    val remaining = periodNs - (System.nanoTime() - started)
+                    if (remaining > 0L && screenCaptureRunning) {
+                        try {
+                            Thread.sleep(remaining / 1_000_000L, (remaining % 1_000_000L).toInt())
+                        } catch (_: InterruptedException) {
+                            break
+                        }
                     }
                 }
-            }
-            screenCaptureStatus = if (frames > 0L) {
-                "Shizuku 擷取已停止；本次成功送出 $frames 張畫面"
-            } else {
-                "Shizuku 擷取已停止；沒有成功取得畫面"
+            } finally {
+                val finalStatus = if (frames > 0L) {
+                    "Shizuku 擷取已停止；本次成功送出 $frames 張畫面"
+                } else {
+                    "Shizuku 擷取已停止；沒有成功取得畫面"
+                }
+                synchronized(screenCaptureLock) {
+                    screenCaptureRunning = false
+                    if (screenCaptureThread === Thread.currentThread()) {
+                        screenCaptureThread = null
+                    }
+                    screenCaptureStatus = finalStatus
+                }
             }
         }, "WuWa-Shizuku-ScreenCapture").apply {
             isDaemon = true
-            start()
+        }
+
+        synchronized(screenCaptureLock) {
+            if (screenCaptureThread?.isAlive == true) {
+                screenCaptureStatus = "先前擷取執行緒仍存在；拒絕啟動重複擷取"
+                return false
+            }
+            screenCaptureRunning = true
+            screenCaptureThread = worker
+            screenCaptureStatus = "Shizuku 擷取已啟動：shell UID=$callerUid，目標 UID=$targetUid，$width x $height，最高 $maxFps FPS"
+            worker.start()
         }
         return true
     }
 
-    override fun stopScreenCapture() {
-        screenCaptureRunning = false
-        screenCaptureThread?.interrupt()
-        screenCaptureThread = null
+    /**
+     * Returns true only after the capture worker and all in-flight Binder callbacks
+     * have exited. Call this method from a background thread, never the UI thread.
+     */
+    override fun stopScreenCapture(): Boolean {
+        val worker = synchronized(screenCaptureLock) {
+            screenCaptureRunning = false
+            screenCaptureThread?.also { it.interrupt() }
+        } ?: return true
+
+        if (worker === Thread.currentThread()) {
+            screenCaptureStatus = "拒絕在擷取執行緒內等待自身結束"
+            return false
+        }
+
+        val stopped = try {
+            worker.join(CAPTURE_STOP_TIMEOUT_MS)
+            !worker.isAlive
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+
+        if (stopped) {
+            synchronized(screenCaptureLock) {
+                if (screenCaptureThread === worker) {
+                    screenCaptureThread = null
+                }
+            }
+            return true
+        }
+
+        screenCaptureStatus =
+            "停止擷取逾時：仍有畫面回呼正在處理；為安全起見保留 ZeroFG Vulkan context"
+        return false
     }
 
     override fun getScreenCaptureStatus(): String = screenCaptureStatus
 
 
     override fun destroy() {
-        stopScreenCapture()
+        if (!stopScreenCapture()) {
+            screenCaptureStatus = "UserService destroy 延後：擷取回呼尚未退出，拒絕提前終止程序"
+            return
+        }
         synchronized(lock) {
             monitoring = false
             future?.cancel(false)

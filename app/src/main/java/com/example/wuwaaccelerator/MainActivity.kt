@@ -37,6 +37,12 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var zeroFgLatestSurface: Surface? = null
     @Volatile private var zeroFgLatestWidth = 0
     @Volatile private var zeroFgLatestHeight = 0
+    @Volatile private var zeroFgStopping = false
+    @Volatile private var zeroFgCaptureStarting = false
+    @Volatile private var zeroFgCaptureStarted = false
+    @Volatile private var zeroFgGeneration = 0L
+    private val zeroFgNativeLock = Any()
+    private val zeroFgCaptureLifecycleLock = Any()
     private var zeroFgOverlay: ZeroFgOverlayController? = null
 
     private val userServiceArgs by lazy {
@@ -45,7 +51,7 @@ class MainActivity : AppCompatActivity() {
         )
             .daemon(true)
             .processNameSuffix("accelerator")
-            .version(15)
+            .version(16)
     }
 
     private val permissionResultListener =
