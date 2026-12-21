@@ -1,5 +1,6 @@
 package com.example.wuwaaccelerator
 
+import android.content.Context
 import android.graphics.PixelFormat
 import android.view.Gravity
 import android.view.Surface
@@ -17,7 +18,7 @@ internal class ZeroFgOverlayController(
 ) : SurfaceHolder.Callback {
 
     private val windowManager =
-        service.getSystemService(ZeroFgAccessibilityService.WINDOW_SERVICE) as WindowManager
+        service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val surfaceView = SurfaceView(service)
     private var attached = false
     private var closed = false

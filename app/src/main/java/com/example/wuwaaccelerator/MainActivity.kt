@@ -17,6 +17,7 @@ import com.lsfg.android.session.NativeBridge
 import rikka.shizuku.Shizuku
 import kotlin.concurrent.thread
 import java.util.concurrent.atomic.AtomicLong
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -243,6 +244,11 @@ class MainActivity : AppCompatActivity() {
                 zeroFgLatestHeight = 0
                 if (zeroFgWidth > 0 && zeroFgHeight > 0) {
                     runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
+                    if (!zeroFgStarting) {
+                        runCatching { NativeBridge.destroyContext() }
+                        zeroFgWidth = 0
+                        zeroFgHeight = 0
+                    }
                 }
             }
         )
@@ -377,13 +383,14 @@ class MainActivity : AppCompatActivity() {
                     val generated = runCatching { NativeBridge.getGeneratedFrameCount() }.getOrDefault(0L)
                     val posted = runCatching { NativeBridge.getPostedFrameCount() }.getOrDefault(0L)
                     val latency = runCatching { NativeBridge.getAverageLatencyMs() }.getOrDefault(0.0)
+                    val latencyText = String.format(Locale.US, "%.2f", latency)
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
                             showStatus(
                                 "ZeroFG 本機補幀管線運作中\n" +
                                     "目標：$gamePackage（UID $targetUid）\n" +
                                     "擷取：$count 張｜生成：$generated 張｜呈現：$posted 張\n" +
-                                    "原生擷取至呈現平均：${"%.2f".format(latency)} ms\n" +
+                                    "原生擷取至呈現平均：$latencyText ms\n" +
                                     "輸入：${width}x$height"
                             )
                         }
