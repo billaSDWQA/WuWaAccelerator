@@ -143,7 +143,12 @@ class GpuUserService : IAcceleratorService.Stub() {
         true
     }
 
-    override fun stopAndRestore(): Boolean = synchronized(lock) {
+    override fun stopAndRestore(): Boolean {
+        if (!stopScreenCapture()) {
+            status = "擷取回呼尚未安全退出；拒絕還原流程並保留原生資源"
+            return false
+        }
+        return synchronized(lock) {
         monitoring = false
         gameModeWatchdogFuture?.cancel(false)
         gameModeWatchdogFuture = null
@@ -164,6 +169,7 @@ class GpuUserService : IAcceleratorService.Stub() {
             status = "還原未完成；GPU 備份=${if (gpuRestored) "已處理" else "保留"}；${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
         }
         restored
+        }
     }
 
     override fun getStatus(): String = status
@@ -263,6 +269,10 @@ class GpuUserService : IAcceleratorService.Stub() {
         }
 
         synchronized(screenCaptureLock) {
+            if (destroyRequested) {
+                screenCaptureStatus = "UserService 正在銷毀；拒絕啟動新的擷取工作"
+                return false
+            }
             if (screenCaptureThread?.isAlive == true) {
                 screenCaptureStatus = "先前擷取執行緒仍存在；拒絕啟動重複擷取"
                 return false
@@ -316,30 +326,56 @@ class GpuUserService : IAcceleratorService.Stub() {
 
 
     override fun destroy() {
-        destroyRequested = true
+        // Serialize the destroy flag with the final worker-start check. This
+        // prevents a capture worker from being created after teardown begins.
+        synchronized(screenCaptureLock) {
+            destroyRequested = true
+        }
         val captureStopped = stopScreenCapture()
-        synchronized(lock) {
+        val restored = synchronized(lock) {
             monitoring = false
             future?.cancel(false)
             future = null
             gameModeWatchdogFuture?.cancel(false)
             gameModeWatchdogFuture = null
-            if (hasBackup()) restoreLocked()
-            gameModeController.restore()
-            gameFpsController.restore()
-            displayRefreshRateController.restore()
-            shutdownGameTelemetry()
-            scheduler.shutdownNow()
-            systemQueryExecutor.shutdownNow()
+
+            val gpuRestored = !hasBackup() || restoreLocked()
+            val modeRestored = gameModeController.restore()
+            val fpsRestored = gameFpsController.restore()
+            val displayRestored = displayRefreshRateController.restore()
+            val allRestored = gpuRestored &&
+                modeRestored.success && fpsRestored.success && displayRestored.success
+
+            if (allRestored) {
+                status = "服務銷毀前已確認還原所有系統設定；${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
+                stopGameTelemetry()
+                shutdownGameTelemetry()
+                scheduler.shutdownNow()
+                systemQueryExecutor.shutdownNow()
+            } else {
+                status = "服務銷毀暫停：系統設定還原未全部成功；GPU=${if (gpuRestored) "已還原" else "備份保留"}；${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
+                stopGameTelemetry()
+                // Keep the scheduler alive and retry. Never exit while a backup
+                // indicates that an app-owned system setting may still be active.
+                if (!scheduler.isShutdown) {
+                    runCatching {
+                        scheduler.schedule({ destroy() }, 5L, TimeUnit.SECONDS)
+                    }
+                }
+            }
+            allRestored
         }
-        // Restore system state even if a capture callback is still in flight.
-        // Keep this process alive until that callback has safely returned.
-        destroyRestoreComplete = true
-        val captureStillAlive = synchronized(screenCaptureLock) { screenCaptureThread?.isAlive == true }
-        if (captureStopped || !captureStillAlive) {
+
+        destroyRestoreComplete = restored
+        val captureStillAlive = synchronized(screenCaptureLock) {
+            screenCaptureThread?.isAlive == true
+        }
+        if (restored && (captureStopped || !captureStillAlive)) {
             System.exit(0)
+        } else if (restored) {
+            screenCaptureStatus = "系統設定已確認還原；等待最後一個擷取回呼安全退出後結束服務"
         } else {
-            screenCaptureStatus = "效能設定已還原；等待最後一個擷取回呼安全退出後結束服務"
+            screenCaptureStatus = "系統設定尚未全部還原；保留服務與備份並自動重試"
         }
     }
 
