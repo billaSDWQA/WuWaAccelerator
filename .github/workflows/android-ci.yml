@@ -130,5 +130,5 @@ jobs:
             adb install "$SHIZUKU_APK"
             adb shell pm path moe.shizuku.privileged.api
             # Shizuku 13.6.0 starts from its installed nativeLibraryDir, not start.sh.
-            adb shell 'set -eu; apk_path=$(pm path moe.shizuku.privileged.api | head -n 1 | cut -d: -f2-); app_dir=${apk_path%/*}; starter=$(find "$app_dir/lib" -type f -name libshizuku.so 2>/dev/null | head -n 1); test -n "$starter"; test -x "$starter"; echo "Starting Shizuku from $starter"; "$starter"'
+            adb shell 'set -eu; apk_path=$(pm path moe.shizuku.privileged.api | head -n 1 | cut -d: -f2-); app_dir=${apk_path%/*}; starter=$(find "$app_dir/lib" -type f -name libshizuku.so 2>/dev/null | head -n 1); test -n "$starter"; test -x "$starter"; echo "Starting Shizuku from $starter"; "$starter" --apk="$apk_path"'
             ./gradlew --no-daemon :app:connectedDebugAndroidTest --stacktrace
