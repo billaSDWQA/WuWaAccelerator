@@ -78,6 +78,7 @@ dependencies {
 // audited A55-specific native hardening overlay before any CMake configure
 // task so Android Studio and CI build the same patched source.
 val zeroFgPatchScript = rootProject.file("tools/patch_zero_fg.py")
+val zeroFgLifecyclePatchScript = rootProject.file("tools/patch_zero_fg_lifecycle.py")
 val zeroFgSubmodule = rootProject.file("third_party/zeroFG-Android")
 val zeroFgPython = providers.gradleProperty("pythonExecutable").orElse(
     if (System.getProperty("os.name").lowercase().contains("win")) "python" else "python3"
@@ -97,13 +98,28 @@ val applyZeroFgHardening by tasks.registering(Exec::class) {
     )
 }
 
+val applyZeroFgLifecycleHardening by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Apply the pinned A55 ZeroFG async capture and shutdown hardening."
+    dependsOn(applyZeroFgHardening)
+    inputs.file(zeroFgLifecyclePatchScript)
+    inputs.property("zeroFgDonorCommit", "866025de4823af4fa0106a2b8e0836ae33273cda")
+    outputs.upToDateWhen { false }
+    commandLine(
+        zeroFgPython.get(),
+        zeroFgLifecyclePatchScript.absolutePath,
+        "--submodule",
+        zeroFgSubmodule.absolutePath
+    )
+}
+
 tasks.register<Exec>("verifyZeroFgHardening") {
     group = "verification"
     description = "Apply and verify all pinned ZeroFG A55 hardening patches."
-    dependsOn(applyZeroFgHardening)
+    dependsOn(applyZeroFgLifecycleHardening)
     commandLine(
         zeroFgPython.get(),
-        zeroFgPatchScript.absolutePath,
+        zeroFgLifecyclePatchScript.absolutePath,
         "--submodule",
         zeroFgSubmodule.absolutePath,
         "--verify"
@@ -112,6 +128,6 @@ tasks.register<Exec>("verifyZeroFgHardening") {
 
 tasks.configureEach {
     if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) {
-        dependsOn(applyZeroFgHardening)
+        dependsOn(applyZeroFgLifecycleHardening)
     }
 }

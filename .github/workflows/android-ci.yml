@@ -51,8 +51,10 @@ jobs:
       - name: Run frame-pacing tool tests
         run: python3 -m unittest discover -s tools/frame_pacing -p 'test_*.py' -v
 
-      - name: Test ZeroFG hardening patcher
-        run: python3 -m unittest discover -s tools -p 'test_zero_fg_patcher.py' -v
+      - name: Test ZeroFG hardening patchers
+        run: |
+          python3 -m py_compile tools/patch_zero_fg.py tools/patch_zero_fg_lifecycle.py
+          python3 -m unittest discover -s tools -p 'test_zero_fg_patcher.py' -v
 
       - name: Apply and verify ZeroFG native hardening
         run: bash ./gradlew --no-daemon :app:verifyZeroFgHardening --stacktrace
@@ -74,7 +76,13 @@ jobs:
           RELEASE_APK="$(find app/build/outputs/apk/release -type f -name '*.apk' | sort | head -n 1)"
           test -n "$DEBUG_APK" && test -s "$DEBUG_APK"
           test -n "$RELEASE_APK" && test -s "$RELEASE_APK"
-          sha256sum "$DEBUG_APK" "$RELEASE_APK" | tee app/build/outputs/apk/SHA256SUMS.txt
+          DEBUG_REL="${DEBUG_APK#app/build/outputs/apk/}"
+          RELEASE_REL="${RELEASE_APK#app/build/outputs/apk/}"
+          (
+            cd app/build/outputs/apk
+            sha256sum "$DEBUG_REL" "$RELEASE_REL" | tee SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
 
       - name: Upload debug and release APKs with hashes
         uses: actions/upload-artifact@v4
@@ -114,7 +122,15 @@ jobs:
           packages: platform-tools
 
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" "cmake;3.22.1" "emulator"
+
+      - name: Diagnose emulator acceleration
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l /dev/kvm || true
+          "$ANDROID_HOME/emulator/emulator" -accel-check || true
+
 
       # Fail fast before allocating the slow TCG emulator. Keep the command on
       # one line: android-emulator-runner may execute script lines separately.
@@ -150,15 +166,20 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_5
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot-save -noaudio -no-boot-anim
+          emulator-boot-timeout: 1200
           disable-animations: true
           script: |
             set -euo pipefail
-            adb install "$SHIZUKU_APK"
-            adb shell pm path moe.shizuku.privileged.api
+            set -x
+            echo "EMULATOR_BOOTED"
+            timeout 180 adb install "$SHIZUKU_APK"
+            timeout 60 adb shell pm path moe.shizuku.privileged.api
             # Shizuku 13.6.0 starts from its installed nativeLibraryDir, not start.sh.
-            adb shell 'set -eu; apk_path=$(pm path moe.shizuku.privileged.api | head -n 1 | cut -d: -f2-); app_dir=${apk_path%/*}; starter=$(find "$app_dir/lib" -type f -name libshizuku.so 2>/dev/null | head -n 1); test -n "$starter"; test -x "$starter"; echo "Starting Shizuku from $starter"; "$starter" --apk="$apk_path"'
-            adb install -r app/build/outputs/apk/debug/app-debug.apk
-            adb shell pm grant com.example.wuwaaccelerator moe.shizuku.manager.permission.API_V23
-            bash ./gradlew --no-daemon :app:connectedDebugAndroidTest --stacktrace
+            timeout 60 adb shell 'set -eu; apk_path=$(pm path moe.shizuku.privileged.api | head -n 1 | cut -d: -f2-); app_dir=${apk_path%/*}; starter=$(find "$app_dir/lib" -type f -name libshizuku.so 2>/dev/null | head -n 1); test -n "$starter"; test -x "$starter"; echo "Starting Shizuku from $starter"; "$starter" --apk="$apk_path"'
+            echo "SHIZUKU_STARTER_RETURNED"
+            timeout 180 adb install -r app/build/outputs/apk/debug/app-debug.apk
+            timeout 60 adb shell pm grant com.example.wuwaaccelerator moe.shizuku.manager.permission.API_V23
+            echo "APP_INSTALLED_AND_PERMISSION_GRANTED"
+            timeout 1200 bash ./gradlew --no-daemon :app:connectedDebugAndroidTest --stacktrace
+            echo "INSTRUMENTATION_TESTS_COMPLETED"

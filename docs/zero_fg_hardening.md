@@ -62,15 +62,29 @@ python3 -m unittest discover -s tools -p 'test_zero_fg_patcher.py' -v
 ./gradlew :app:assembleDebug :app:assembleRelease
 ```
 
+The APK artifact checksum manifest uses paths relative to the artifact root and
+is checked with `sha256sum -c` before upload, so the downloaded ZIP can be
+verified without reconstructing the original build-directory path.
+
 ## Validation boundary
 
-A successful CMake build proves compilation only. The existing Android 15
-x86_64 emulator smoke test covers app startup, Shizuku, Binder/UserService,
-foreground-service promotion, and basic UI. It does not prove AHardwareBuffer
-import, Xclipse Vulkan compatibility, generated-frame correctness, latency,
-thermal behavior, or long-duration stability on the Samsung A55.
+A successful CMake build proves compilation only. The Android 15 x86_64
+emulator smoke test covers app startup, Shizuku, Binder/UserService,
+foreground-service promotion, basic UI, and a native-context init/stop test.
+When the emulator reports the frame-generation path ready, the test also
+submits a test AHardwareBuffer through the JNI capture entry point. This does
+not prove Xclipse 530 Vulkan compatibility, generated-frame correctness,
+latency, thermal behavior, or long-duration stability on the Samsung A55.
 
-The next hardening phase must cover asynchronous capture/backpressure, bounded
-native shutdown, Kotlin Surface/lifecycle races, and state-file path safety.
+Phase 2 moves AHardwareBuffer hashing and duplicate detection to the native
+worker, makes capture submission nonblocking with a bounded drop-oldest queue,
+and coalesces duplicate stop requests. Kotlin Surface changes are serialized on
+background threads. Native shutdown first stops and joins both render threads,
+then waits a single requested timeout window for all tracked Vulkan fences before
+any AHB, image, command-pool, or device resource is released. If initialization
+is still running, or either thread/fence fails to complete, the Activity retains
+the native resources and exposes a retry path instead of forcing teardown.
+The native session destructor refuses to destroy a device while any tracked
+fence remains armed; it no longer relies on an unbounded device-idle wait.
 The PR remains Draft until those tests and the required emulator validation
 are complete. No A55 installation is requested before the emulator gate.

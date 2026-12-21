@@ -91,5 +91,5 @@ object NativeBridge {
     /** Optional GPU SR hook; kept disabled until Xclipse support is verified. */
     external fun setGpuSrMode(enabled: Boolean, method: Int, sharpness: Float, strength: Float)
 
-    external fun destroyContext()
+    external fun destroyContext(): Boolean
 }

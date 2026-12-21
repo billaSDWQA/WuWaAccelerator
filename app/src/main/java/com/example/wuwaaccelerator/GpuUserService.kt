@@ -302,7 +302,7 @@ class GpuUserService : IAcceleratorService.Stub() {
             return false
         }
 
-        // An earlier callback may still be blocked in NativeBridge.pushFrame().
+        // An earlier callback may still be inside the JNI enqueue call.
         // Never overlap capture workers or let Vulkan teardown race that callback.
         if (!stopScreenCapture()) {
             screenCaptureStatus = "先前擷取回呼尚未完成；拒絕建立第二個擷取執行緒"

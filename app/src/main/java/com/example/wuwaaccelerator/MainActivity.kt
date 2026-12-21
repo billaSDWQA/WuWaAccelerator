@@ -51,6 +51,13 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var zeroFgLatestWidth = 0
     @Volatile private var zeroFgLatestHeight = 0
     @Volatile private var zeroFgStopping = false
+    @Volatile private var zeroFgNativeShutdownPending = false
+    @Volatile private var zeroFgNativeInitInProgress = false
+    private val zeroFgSurfaceUpdateGeneration = AtomicLong(0L)
+    private val zeroFgStopLock = Any()
+    private val zeroFgStopCallbacks = mutableListOf<() -> Unit>()
+    private var zeroFgStopRemoveOverlayRequested = false
+    private var zeroFgStopNotificationRequested = false
     @Volatile private var zeroFgCaptureStarting = false
     @Volatile private var zeroFgCaptureStarted = false
     @Volatile private var zeroFgGeneration = 0L
@@ -259,6 +266,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startShizukuCaptureTest() {
+        if (zeroFgNativeShutdownPending) {
+            showStatus("上一輪 ZeroFG 原生執行緒尚未確認退出；請先再次停止，不能啟動第二個 Vulkan context")
+            return
+        }
         if (zeroFgStarting || zeroFgReady || zeroFgStopping ||
             zeroFgCaptureStarting || zeroFgCaptureStarted || foregroundServiceStarting
         ) {
@@ -342,7 +353,7 @@ class MainActivity : AppCompatActivity() {
                 zeroFgLatestHeight = 0
                 if (!zeroFgStopping) {
                     zeroFgReady = false
-                    stopZeroFgPipeline(remote, removeOverlay = false) {
+                    stopZeroFgPipeline(remote, removeOverlay = false, stopNotification = false) {
                         val latest = zeroFgLatestSurface
                         if (latest != null) {
                             onZeroFgSurfaceChanged(
@@ -474,6 +485,43 @@ class MainActivity : AppCompatActivity() {
             .onFailure { showStatus("ZeroFG 倍率切換失敗：" + it.message) }
     }
 
+    private fun updateZeroFgOutputSurfaceAsync(
+        surface: Surface,
+        width: Int,
+        height: Int,
+        generation: Long,
+        onComplete: (Boolean) -> Unit
+    ) {
+        val surfaceToken = zeroFgSurfaceUpdateGeneration.incrementAndGet()
+        thread(name = "WuWa-Surface-Update") {
+            val result = synchronized(zeroFgNativeLock) {
+                if (generation != zeroFgGeneration ||
+                    surfaceToken != zeroFgSurfaceUpdateGeneration.get() ||
+                    zeroFgStopping || zeroFgNativeShutdownPending
+                ) {
+                    null
+                } else if (!surface.isValid) {
+                    false
+                } else {
+                    runCatching {
+                        NativeBridge.setOutputSurface(surface, width, height)
+                        true
+                    }.getOrDefault(false)
+                }
+            }
+            if (result == null) return@thread
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed &&
+                    generation == zeroFgGeneration &&
+                    surfaceToken == zeroFgSurfaceUpdateGeneration.get() &&
+                    !zeroFgStopping && !zeroFgNativeShutdownPending
+                ) {
+                    onComplete(result)
+                }
+            }
+        }
+    }
+
     private fun onZeroFgSurfaceChanged(
         remote: IAcceleratorService,
         targetUid: Int,
@@ -483,20 +531,20 @@ class MainActivity : AppCompatActivity() {
         height: Int
     ) {
         if (width <= 0 || height <= 0) return
+        val previousSurface = zeroFgLatestSurface
         zeroFgLatestSurface = surface
         zeroFgLatestWidth = width
         zeroFgLatestHeight = height
-        if (zeroFgStopping) return
+        if (zeroFgStopping || zeroFgNativeShutdownPending) return
 
         if (zeroFgReady && width == zeroFgWidth && height == zeroFgHeight) {
-            runCatching {
-                synchronized(zeroFgNativeLock) {
-                    NativeBridge.setOutputSurface(surface, width, height)
-                }
-            }.onFailure {
-                val message = "ZeroFG 輸出 Surface 更新失敗：" + it.message
-                stopZeroFgPipeline(remote, removeOverlay = true) {
-                    showStatus(message)
+            if (previousSurface === surface) return
+            updateZeroFgOutputSurfaceAsync(surface, width, height, zeroFgGeneration) { updated ->
+                if (!updated) {
+                    val message = "ZeroFG 輸出 Surface 更新失敗；已停止並保留未退出的原生資源"
+                    stopZeroFgPipeline(remote, removeOverlay = true) {
+                        showStatus(message)
+                    }
                 }
             }
             return
@@ -505,9 +553,9 @@ class MainActivity : AppCompatActivity() {
 
         val hasOldContext = zeroFgWidth > 0 && zeroFgHeight > 0
         if (hasOldContext || zeroFgCaptureStarted || zeroFgCaptureStarting) {
-            stopZeroFgPipeline(remote, removeOverlay = false) {
+            stopZeroFgPipeline(remote, removeOverlay = false, stopNotification = false) {
                 val latest = zeroFgLatestSurface
-                if (latest != null) {
+                if (latest != null && !zeroFgNativeShutdownPending) {
                     onZeroFgSurfaceChanged(
                         remote, targetUid, gamePackage, latest,
                         zeroFgLatestWidth, zeroFgLatestHeight
@@ -524,9 +572,13 @@ class MainActivity : AppCompatActivity() {
         zeroFgWidth = initWidth
         zeroFgHeight = initHeight
 
+        zeroFgNativeInitInProgress = true
         thread(name = "WuWa-ZeroFG-Init") {
-            val result = synchronized(zeroFgNativeLock) {
-                if (generation != zeroFgGeneration || zeroFgStopping) {
+            val result = try {
+                synchronized(zeroFgNativeLock) {
+                if (generation != zeroFgGeneration ||
+                    zeroFgStopping || zeroFgNativeShutdownPending
+                ) {
                     null
                 } else {
                     runCatching {
@@ -539,94 +591,86 @@ class MainActivity : AppCompatActivity() {
                             NativeBridge.setPacingParams(60, 0.125f, 4.0f, 2.0f, 2)
                             NativeBridge.setVsyncPeriodNs(currentDisplayVsyncPeriodNs())
                         }
-                        if (generation != zeroFgGeneration || zeroFgStopping) {
-                            runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
-                            runCatching { NativeBridge.destroyContext() }
-                            null
-                        } else {
-                            rc
-                        }
+                        rc
                     }.getOrElse {
                         runOnUiThread { showStatus("ZeroFG Vulkan 初始化例外：" + it.message) }
                         -999
                     }
                 }
+            } finally {
+                zeroFgNativeInitInProgress = false
             }
 
             if (result == null) return@thread
 
             runOnUiThread {
-                if (generation != zeroFgGeneration || zeroFgStopping) return@runOnUiThread
+                if (generation != zeroFgGeneration ||
+                    zeroFgStopping || zeroFgNativeShutdownPending
+                ) return@runOnUiThread
                 zeroFgStarting = false
 
                 val latestSurface = zeroFgLatestSurface
                 if (latestSurface == null) {
-                    zeroFgReady = false
-                    synchronized(zeroFgNativeLock) {
-                        runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
-                        runCatching { NativeBridge.destroyContext() }
+                    stopZeroFgPipeline(remote, removeOverlay = true) {
+                        showStatus("ZeroFG Surface 已銷毀；原生資源已完成停止")
                     }
-                    zeroFgWidth = 0
-                    zeroFgHeight = 0
                     return@runOnUiThread
                 }
 
                 if (zeroFgLatestWidth != initWidth || zeroFgLatestHeight != initHeight) {
-                    zeroFgReady = false
-                    synchronized(zeroFgNativeLock) {
-                        runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
-                        runCatching { NativeBridge.destroyContext() }
+                    stopZeroFgPipeline(remote, removeOverlay = false, stopNotification = false) {
+                        val latest = zeroFgLatestSurface
+                        if (latest != null && !zeroFgNativeShutdownPending) {
+                            onZeroFgSurfaceChanged(
+                                remote, targetUid, gamePackage, latest,
+                                zeroFgLatestWidth, zeroFgLatestHeight
+                            )
+                        }
                     }
-                    zeroFgWidth = 0
-                    zeroFgHeight = 0
-                    onZeroFgSurfaceChanged(
-                        remote, targetUid, gamePackage, latestSurface,
-                        zeroFgLatestWidth, zeroFgLatestHeight
-                    )
                     return@runOnUiThread
                 }
 
                 if (result != 0) {
-                    zeroFgReady = false
-                    setZeroFgControlsEnabled(false)
-                    stopZeroFgForegroundService()
-                    synchronized(zeroFgNativeLock) {
-                        runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
-                        runCatching { NativeBridge.destroyContext() }
+                    val message = if (result == 1) {
+                        "ZeroFG 未啟動：此 GPU／Vulkan 組態未通過補幀能力檢查（code=$result）"
+                    } else {
+                        "ZeroFG Vulkan 初始化失敗（code=$result）；不會假裝成補幀成功"
                     }
-                    zeroFgWidth = 0
-                    zeroFgHeight = 0
-                    showStatus(
-                        if (result == 1) {
-                            "ZeroFG 未啟動：此 GPU／Vulkan 組態未通過補幀能力檢查（code=$result）"
-                        } else {
-                            "ZeroFG Vulkan 初始化失敗（code=$result）；不會假裝成補幀成功"
-                        }
-                    )
+                    stopZeroFgPipeline(remote, removeOverlay = true) {
+                        showStatus(message)
+                    }
                     return@runOnUiThread
                 }
 
-                if (latestSurface !== surface) {
-                    runCatching {
-                        synchronized(zeroFgNativeLock) {
-                            NativeBridge.setOutputSurface(latestSurface, initWidth, initHeight)
-                        }
-                    }.onFailure {
-                        zeroFgReady = false
-                        val message = "ZeroFG 新 Surface 接管失敗：" + it.message
-                        stopZeroFgPipeline(remote, removeOverlay = true) {
-                            showStatus(message)
-                        }
-                        return@runOnUiThread
+                val finishStartup = {
+                    if (generation == zeroFgGeneration &&
+                        !zeroFgStopping && !zeroFgNativeShutdownPending
+                    ) {
+                        zeroFgReady = true
+                        setZeroFgControlsEnabled(true)
+                        startNativeShizukuCapture(
+                            remote, targetUid, gamePackage, initWidth, initHeight, generation
+                        )
+                        showStatus("ZeroFG 已初始化；正在等待 Samsung Store 版鳴潮畫面")
                     }
                 }
 
-                zeroFgReady = true
-                setZeroFgControlsEnabled(true)
-                startNativeShizukuCapture(
-                    remote, targetUid, gamePackage, initWidth, initHeight, generation
-                )
-                showStatus("ZeroFG 已初始化；正在等待 Samsung Store 版鳴潮畫面")
+                if (latestSurface !== surface) {
+                    updateZeroFgOutputSurfaceAsync(
+                        latestSurface, initWidth, initHeight, generation
+                    ) { updated ->
+                        if (updated) {
+                            finishStartup()
+                        } else {
+                            stopZeroFgPipeline(remote, removeOverlay = true) {
+                                showStatus("ZeroFG 新 Surface 接管失敗；原生資源已安全停止或保留待重試")
+                            }
+                        }
+                    }
+                    return@runOnUiThread
+                }
+
+                finishStartup()
             }
         }
     }
@@ -655,7 +699,7 @@ class MainActivity : AppCompatActivity() {
                         if (frameTimeNs > 0L) {
                             NativeBridge.reportShizukuTiming(timestampNs, frameTimeNs, pacingJitterNs)
                         }
-                        // Native pushFrame retains the HardwareBuffer and waits for its copy.
+                        // Native pushFrame retains the HardwareBuffer and enqueues without waiting for GPU work.
                         NativeBridge.pushFrame(buffer, timestampNs)
                     }
                 } catch (t: Throwable) {
@@ -739,23 +783,48 @@ class MainActivity : AppCompatActivity() {
      * Stop and join the Shizuku capture worker before releasing Vulkan/AHB
      * resources. A timeout or disconnected service keeps the context alive.
      */
+    /**
+     * Stop Shizuku capture first, then request bounded native shutdown.
+     * A native timeout deliberately retains Vulkan/AHB/Surface resources.
+     */
     private fun stopZeroFgPipeline(
         remote: IAcceleratorService? = acceleratorService,
         removeOverlay: Boolean = true,
         stopNotification: Boolean = true,
         onStopped: (() -> Unit)? = null
     ) {
+        val shouldStartStop = synchronized(zeroFgStopLock) {
+            if (onStopped != null) zeroFgStopCallbacks.add(onStopped)
+            zeroFgStopRemoveOverlayRequested =
+                zeroFgStopRemoveOverlayRequested || removeOverlay
+            zeroFgStopNotificationRequested =
+                zeroFgStopNotificationRequested || stopNotification
+            if (zeroFgStopping) {
+                false
+            } else {
+                zeroFgStopping = true
+                true
+            }
+        }
+        if (!shouldStartStop) {
+            showStatus("ZeroFG 停止流程已在執行；新停止要求已併入，不會重複釋放資源")
+            return
+        }
+
         val generation = ++zeroFgGeneration
+        zeroFgSurfaceUpdateGeneration.incrementAndGet()
         zeroFgReady = false
         setZeroFgControlsEnabled(false)
         zeroFgStarting = false
-        zeroFgStopping = true
 
         thread(name = "WuWa-ZeroFG-Stop") {
-            val stopped = if (remote == null) {
+            val captureAlreadyStopped =
+                zeroFgNativeShutdownPending &&
                 !zeroFgCaptureStarted && !zeroFgCaptureStarting
-            } else {
-                synchronized(zeroFgCaptureLifecycleLock) {
+            val stopped = when {
+                captureAlreadyStopped -> true
+                remote == null -> !zeroFgCaptureStarted && !zeroFgCaptureStarting
+                else -> synchronized(zeroFgCaptureLifecycleLock) {
                     val ok = runCatching { remote.stopScreenCapture() }.getOrDefault(false)
                     if (ok) {
                         zeroFgCaptureStarted = false
@@ -768,38 +837,108 @@ class MainActivity : AppCompatActivity() {
             if (!stopped) {
                 runOnUiThread {
                     if (generation == zeroFgGeneration) {
-                        zeroFgStopping = false
+                        synchronized(zeroFgStopLock) { zeroFgStopping = false }
                         showStatus(
-                            "擷取回呼尚未確認退出或 Shizuku 已中斷；已保留 ZeroFG Vulkan context，請重新連線後停止"
+                            "Shizuku 擷取回呼尚未確認退出；Vulkan/AHB 資源保持不動，請重新連線後再次停止"
                         )
                     }
                 }
                 return@thread
             }
 
-            synchronized(zeroFgNativeLock) {
-                runCatching { NativeBridge.setShizukuTimingEnabled(false) }
-                runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
-                runCatching { NativeBridge.destroyContext() }
+            if (zeroFgNativeInitInProgress) {
+                runOnUiThread {
+                    if (generation == zeroFgGeneration) {
+                        zeroFgNativeShutdownPending = true
+                        zeroFgReady = false
+                        zeroFgStarting = false
+                        setZeroFgControlsEnabled(false)
+                        synchronized(zeroFgStopLock) { zeroFgStopping = false }
+                        showStatus(
+                            "ZeroFG 原生初始化仍未返回；已保留所有資源，不會與初始化執行緒搶著釋放。" +
+                                "初始化結束後再次按停止即可重試回收。"
+                        )
+                    }
+                }
+                return@thread
             }
 
+            val nativeStopped = synchronized(zeroFgNativeLock) {
+                runCatching { NativeBridge.setShizukuTimingEnabled(false) }
+                val destroyed = runCatching { NativeBridge.destroyContext() }.getOrDefault(false)
+                if (destroyed) {
+                    // Detach the native window only after both render threads
+                    // have exited and native reports that resource cleanup finished.
+                    runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
+                }
+                destroyed
+            }
+
+            if (!nativeStopped) {
+                runOnUiThread {
+                    if (generation == zeroFgGeneration) {
+                        zeroFgNativeShutdownPending = true
+                        zeroFgReady = false
+                        zeroFgStarting = false
+                        zeroFgCaptureStarted = false
+                        zeroFgCaptureStarting = false
+                        setZeroFgControlsEnabled(false)
+                        synchronized(zeroFgStopLock) { zeroFgStopping = false }
+                        showStatus(
+                            "原生執行緒或 GPU Fence 未能在期限內確認完成；已保留 Vulkan、AHardwareBuffer 與 Surface，" +
+                                "不會強制釋放。稍後再次按停止以重試安全回收。"
+                        )
+                    }
+                }
+                return@thread
+            }
+
+            zeroFgNativeShutdownPending = false
             runOnUiThread {
                 if (generation != zeroFgGeneration) return@runOnUiThread
+
                 zeroFgWidth = 0
                 zeroFgHeight = 0
+                val finalization = synchronized(zeroFgStopLock) {
+                    val options = Triple(
+                        zeroFgStopRemoveOverlayRequested,
+                        zeroFgStopNotificationRequested,
+                        zeroFgStopCallbacks.toList()
+                    )
+                    zeroFgStopRemoveOverlayRequested = false
+                    zeroFgStopNotificationRequested = false
+                    zeroFgStopCallbacks.clear()
+                    options
+                }
 
-                if (removeOverlay) {
-                    if (stopNotification) stopZeroFgForegroundService()
-                    // Keep the stopping guard active while close() invokes surfaceDestroyed().
+                if (finalization.first) {
+                    if (finalization.second) stopZeroFgForegroundService()
+                    // Keep the stopping guard active until close() has delivered
+                    // surfaceDestroyed and all native references are detached.
                     zeroFgOverlay?.close()
                     zeroFgOverlay = null
                     zeroFgLatestSurface = null
                     zeroFgLatestWidth = 0
                     zeroFgLatestHeight = 0
+                    zeroFgSurfaceUpdateGeneration.incrementAndGet()
                 }
+                val additionalFinalization = synchronized(zeroFgStopLock) {
+                    val options = Triple(
+                        zeroFgStopRemoveOverlayRequested,
+                        zeroFgStopNotificationRequested,
+                        zeroFgStopCallbacks.toList()
+                    )
+                    zeroFgStopRemoveOverlayRequested = false
+                    zeroFgStopNotificationRequested = false
+                    zeroFgStopCallbacks.clear()
+                    zeroFgStopping = false
+                    options
+                }
+                if (additionalFinalization.second) stopZeroFgForegroundService()
 
-                zeroFgStopping = false
-                onStopped?.invoke()
+                (finalization.third + additionalFinalization.third).forEach { callback ->
+                    runCatching { callback() }
+                }
             }
         }
     }
@@ -815,7 +954,13 @@ class MainActivity : AppCompatActivity() {
     private fun stopAndRestore() {
         val remote = acceleratorService
         if (!serviceBound || remote == null) {
-            showStatus("目前沒有連線中的加速服務")
+            if (zeroFgNativeShutdownPending) {
+                stopZeroFgPipeline(remote = null, removeOverlay = true) {
+                    showStatus("ZeroFG 原生資源已安全回收")
+                }
+            } else {
+                showStatus("目前沒有連線中的加速服務")
+            }
             return
         }
 
