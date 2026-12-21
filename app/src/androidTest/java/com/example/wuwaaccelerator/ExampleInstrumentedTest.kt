@@ -8,6 +8,7 @@ import android.widget.TextView
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Test
+import rikka.shizuku.Shizuku
 import org.junit.runner.RunWith
 import org.junit.Assert.*
 
@@ -17,6 +18,14 @@ class ExampleInstrumentedTest {
     fun useAppContext() {
         val appContext = InstrumentationRegistry.getInstrumentation().targetContext
         assertEquals("com.example.wuwaaccelerator", appContext.packageName)
+    }
+
+    @Test
+    fun shizukuBinderIsAlive() {
+        assertTrue(
+            "CI must install and start Shizuku before instrumentation tests",
+            Shizuku.pingBinder()
+        )
     }
 
     @Test
