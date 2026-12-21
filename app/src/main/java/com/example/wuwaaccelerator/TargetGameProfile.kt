@@ -19,4 +19,20 @@ internal object TargetGameProfile {
             .getOrNull()
             ?.takeIf { it > 0 }
     }
+
+    /**
+     * Parses the exact package UID from `cmd package list packages -U`.
+     * Lookalike package names and ambiguous duplicate rows are rejected.
+     */
+    fun parseShellPackageUid(output: String?): Int? {
+        if (output.isNullOrBlank()) return null
+        val uidPattern = Regex("""(?:^|\\s)uid:(\\d+)(?:\\s|$)""")
+        val matches = output.lineSequence().mapNotNull { raw ->
+            val line = raw.trim()
+            if (!line.startsWith("package:$PACKAGE_NAME ")) return@mapNotNull null
+            uidPattern.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?.takeIf { it > 0 }
+        }.distinct().toList()
+        return matches.singleOrNull()
+    }
 }
