@@ -122,7 +122,7 @@ jobs:
           unzip -tq "$SHIZUKU_APK"
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$SHIZUKU_APK" | grep -q "^package: name='moe.shizuku.privileged.api'"
           echo "SHIZUKU_APK=$SHIZUKU_APK" >> "$GITHUB_ENV"
-          echo "Shizuku APK downloaded and package signature metadata parsed before emulator startup."
+          echo "Shizuku APK downloaded, ZIP integrity checked, and package metadata verified before emulator startup."
 
       # Build and verify both ABIs before boot so native build/ABI errors do not
       # waste the emulator's slow software-virtualized startup time.
