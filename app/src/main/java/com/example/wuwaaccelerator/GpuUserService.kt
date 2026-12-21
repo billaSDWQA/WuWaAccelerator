@@ -200,6 +200,13 @@ class GpuUserService : IAcceleratorService.Stub() {
             return false
         }
 
+        val installedTargetUid = resolveInstalledTargetUid()
+        if (installedTargetUid == null || installedTargetUid != targetUid) {
+            screenCaptureStatus =
+                "拒絕擷取：傳入 UID=$targetUid 與已安裝 Samsung Store 鳴潮 UID=$installedTargetUid 不符"
+            return false
+        }
+
         // An earlier callback may still be blocked in NativeBridge.pushFrame().
         // Never overlap capture workers or let Vulkan teardown race that callback.
         if (!stopScreenCapture()) {
@@ -329,6 +336,25 @@ class GpuUserService : IAcceleratorService.Stub() {
 
     override fun getScreenCaptureStatus(): String = screenCaptureStatus
 
+    /** Resolve the UID independently inside the privileged process; never trust a caller-supplied UID. */
+    private fun resolveInstalledTargetUid(): Int? {
+        return try {
+            val process = ProcessBuilder(
+                "/system/bin/cmd", "package", "list", "packages", "-U", GAME
+            ).redirectErrorStream(true).start()
+            if (!process.waitFor(DUMPSYS_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly()
+                runCatching { process.waitFor(250, TimeUnit.MILLISECONDS) }
+                return null
+            }
+            if (process.exitValue() != 0) return null
+            TargetGameProfile.parseShellPackageUid(
+                process.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     override fun destroy() {
         // Serialize the destroy flag with the final worker-start check. This
