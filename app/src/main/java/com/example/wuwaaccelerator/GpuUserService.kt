@@ -41,6 +41,7 @@ class GpuUserService : IAcceleratorService.Stub() {
         private const val UNKNOWN_LIMIT = 3
         private const val EXIT_LIMIT = 2
         private const val CAPTURE_STOP_TIMEOUT_MS = 2500L
+        private const val RESTORE_RETRY_INTERVAL_MS = 5000L
         // A55 panel is ~2.5 MP; cap capture buffers to avoid caller-triggered
         // oversized allocations and keep the privileged capture rate bounded.
         private const val MAX_CAPTURE_PIXELS = 4_194_304L
@@ -51,6 +52,9 @@ class GpuUserService : IAcceleratorService.Stub() {
     private val scheduler: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { Thread(it, "WuWa-GPU-Control").apply { isDaemon = true } }
     private val systemQueryExecutor = Executors.newFixedThreadPool(2) { Thread(it, "WuWa-System-Query").apply { isDaemon = true } }
+    private val restoreRetryScheduler = RestoreRetryScheduler(
+        scheduler, RESTORE_RETRY_INTERVAL_MS, ::retryRestoreAfterStop
+    )
     private val gpuLoadSampler = GpuLoadSampler()
     private val directory = File("/data/local/tmp/WuWaAccelerator")
     private val backup = File(directory, "gpu-state-v2")
@@ -101,10 +105,15 @@ class GpuUserService : IAcceleratorService.Stub() {
         val previousApplied: String
     )
     private data class ForegroundResult(val packageName: String?, val error: String? = null)
+    private data class RestoreAttempt(val success: Boolean, val message: String)
 
     override fun startMonitoring(): Boolean = synchronized(lock) {
         if (destroyRequested) {
             status = "UserService 正在銷毀；拒絕重新啟動效能控制"
+            return@synchronized false
+        }
+        if (restoreRetryScheduler.isPending()) {
+            status = "上次停止後仍有系統設定待還原；完成自動還原前拒絕重新啟動"
             return@synchronized false
         }
         if (monitoring) {
@@ -163,26 +172,55 @@ class GpuUserService : IAcceleratorService.Stub() {
         }
         val captureStopped = stopScreenCapture()
         return synchronized(lock) {
-            val gpuRestored = !hasBackup() || restoreLocked()
-            val modeRestored = gameModeController.restore()
-            val fpsRestored = gameFpsController.restore()
-            val displayRestored = displayRefreshRateController.restore()
-            val settingsRestored = gpuRestored &&
-                modeRestored.success && fpsRestored.success && displayRestored.success
-            val fullyStopped = settingsRestored && captureStopped
-            if (settingsRestored) {
+            val restore = restoreSystemSettingsLocked()
+            val fullyStopped = restore.success && captureStopped
+            if (restore.success) {
                 boostActive = false
                 adaptiveHysteresis.reset()
                 status = if (captureStopped) {
-                    "已停止；${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
+                    "已停止；${restore.message}"
                 } else {
                     "系統設定已還原，但擷取回呼尚未退出；ZeroFG 原生資源必須保留"
                 }
             } else {
-                status = "還原未完成；GPU 備份=${if (gpuRestored) "已處理" else "保留"}；${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
+                val retryScheduled = !destroyRequested && restoreRetryScheduler.schedule()
+                status = "還原未完成；${restore.message}" + if (retryScheduled) {
+                    "；已排定每 5 秒自動重試；備份會保留至讀回確認"
+                } else {
+                    "；自動重試未能排定，備份保留"
+                }
             }
             fullyStopped
         }
+    }
+
+    /** Restore only settings owned by this service; caller must hold [lock]. */
+    private fun restoreSystemSettingsLocked(): RestoreAttempt {
+        val gpuRestored = !hasBackup() || restoreLocked()
+        val modeRestored = gameModeController.restore()
+        val fpsRestored = gameFpsController.restore()
+        val displayRestored = displayRefreshRateController.restore()
+        val success = gpuRestored &&
+            modeRestored.success && fpsRestored.success && displayRestored.success
+        val message = "GPU 備份=${if (gpuRestored) "已處理" else "保留"}；" +
+            "${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
+        return RestoreAttempt(success, message)
+    }
+
+    /** Invoked off the UI thread by RestoreRetryScheduler. */
+    private fun retryRestoreAfterStop(): Boolean = synchronized(lock) {
+        if (destroyRequested) return@synchronized true
+        if (monitoring) return@synchronized false
+
+        val restore = restoreSystemSettingsLocked()
+        if (restore.success) {
+            boostActive = false
+            adaptiveHysteresis.reset()
+            status = "停止後自動重試已確認還原所有系統設定；${restore.message}"
+        } else {
+            status = "停止後自動重試仍未完成；${restore.message}；5 秒後再次重試"
+        }
+        restore.success
     }
     override fun getStatus(): String = status
 
@@ -375,27 +413,24 @@ class GpuUserService : IAcceleratorService.Stub() {
         }
         val captureStopped = stopScreenCapture()
         val restored = synchronized(lock) {
+            restoreRetryScheduler.cancel()
             monitoring = false
             future?.cancel(false)
             future = null
             gameModeWatchdogFuture?.cancel(false)
             gameModeWatchdogFuture = null
 
-            val gpuRestored = !hasBackup() || restoreLocked()
-            val modeRestored = gameModeController.restore()
-            val fpsRestored = gameFpsController.restore()
-            val displayRestored = displayRefreshRateController.restore()
-            val allRestored = gpuRestored &&
-                modeRestored.success && fpsRestored.success && displayRestored.success
+            val restore = restoreSystemSettingsLocked()
+            val allRestored = restore.success
 
             if (allRestored) {
-                status = "服務銷毀前已確認還原所有系統設定；${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
+                status = "服務銷毀前已確認還原所有系統設定；${restore.message}"
                 stopGameTelemetry()
                 shutdownGameTelemetry()
                 scheduler.shutdownNow()
                 systemQueryExecutor.shutdownNow()
             } else {
-                status = "服務銷毀暫停：系統設定還原未全部成功；GPU=${if (gpuRestored) "已還原" else "備份保留"}；${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
+                status = "服務銷毀暫停：系統設定還原未全部成功；${restore.message}"
                 stopGameTelemetry()
                 // Keep the scheduler alive and retry. Never exit while a backup
                 // indicates that an app-owned system setting may still be active.
