@@ -144,34 +144,39 @@ class GpuUserService : IAcceleratorService.Stub() {
     }
 
     override fun stopAndRestore(): Boolean {
-        if (!stopScreenCapture()) {
-            status = "擷取回呼尚未安全退出；拒絕還原流程並保留原生資源"
-            return false
-        }
-        return synchronized(lock) {
-        monitoring = false
-        gameModeWatchdogFuture?.cancel(false)
-        gameModeWatchdogFuture = null
-        gameSeenForeground = false
-        stopGameTelemetry()
-        val gpuRestored = !hasBackup() || restoreLocked()
-        val modeRestored = gameModeController.restore()
-        val fpsRestored = gameFpsController.restore()
-        val displayRestored = displayRefreshRateController.restore()
-        val restored = gpuRestored && modeRestored.success && fpsRestored.success && displayRestored.success
-        if (restored) {
+        // Stop policy decisions before waiting for a possibly slow capture callback.
+        synchronized(lock) {
+            monitoring = false
             future?.cancel(false)
             future = null
-            boostActive = false
-            adaptiveHysteresis.reset()
-            status = "已停止；${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
-        } else {
-            status = "還原未完成；GPU 備份=${if (gpuRestored) "已處理" else "保留"}；${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
+            gameModeWatchdogFuture?.cancel(false)
+            gameModeWatchdogFuture = null
+            gameSeenForeground = false
+            stopGameTelemetry()
         }
-        restored
+        val captureStopped = stopScreenCapture()
+        return synchronized(lock) {
+            val gpuRestored = !hasBackup() || restoreLocked()
+            val modeRestored = gameModeController.restore()
+            val fpsRestored = gameFpsController.restore()
+            val displayRestored = displayRefreshRateController.restore()
+            val settingsRestored = gpuRestored &&
+                modeRestored.success && fpsRestored.success && displayRestored.success
+            val fullyStopped = settingsRestored && captureStopped
+            if (settingsRestored) {
+                boostActive = false
+                adaptiveHysteresis.reset()
+                status = if (captureStopped) {
+                    "已停止；${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
+                } else {
+                    "系統設定已還原，但擷取回呼尚未退出；ZeroFG 原生資源必須保留"
+                }
+            } else {
+                status = "還原未完成；GPU 備份=${if (gpuRestored) "已處理" else "保留"}；${modeRestored.message}；${fpsRestored.message}；${displayRestored.message}"
+            }
+            fullyStopped
         }
     }
-
     override fun getStatus(): String = status
 
     override fun startScreenCapture(
