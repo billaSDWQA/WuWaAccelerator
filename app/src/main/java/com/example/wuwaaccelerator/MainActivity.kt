@@ -247,10 +247,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startShizukuCaptureTest() {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATION_PERMISSION)
-        }
         val remote = acceleratorService
         if (!serviceBound || remote == null || !remote.asBinder().isBinderAlive) {
             showStatus("Shizuku 服務尚未連線；先按啟動順滑加速完成連線")
@@ -270,6 +266,13 @@ class MainActivity : AppCompatActivity() {
         }
         if (targetUid == null) {
             showStatus("找不到 Samsung Galaxy Store 版鳴潮；不會切換或擷取 Google Play 版")
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            showStatus("需要通知權限才能顯示持續運作指示；授權後請再次啟動 ZeroFG")
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATION_PERMISSION)
             return
         }
 
