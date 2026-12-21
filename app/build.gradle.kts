@@ -19,7 +19,9 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            // Keep the production ARM64 ABI and add x86_64 for the hosted Android emulator.
+            // This lets CI execute the real native-backed app instead of failing at install time.
+            abiFilters += listOf("arm64-v8a", "x86_64")
         }
 
         externalNativeBuild {
