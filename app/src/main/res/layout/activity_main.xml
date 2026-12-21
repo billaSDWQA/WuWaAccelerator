@@ -25,7 +25,7 @@
         android:gravity="center"
         android:minHeight="80dp"
         android:padding="16dp"
-        android:text="等待 Shizuku 連線"
+        android:text="等待 Shizuku 與 ZeroFG 初始化"
         android:textSize="15sp" />
 
     <Button
@@ -41,7 +41,7 @@
         android:layout_width="match_parent"
         android:layout_height="56dp"
         android:layout_marginBottom="8dp"
-        android:text="測試 Shizuku 特權擷取"
+        android:text="開始 ZeroFG 補幀"
         android:textSize="16sp" />
 
     <Button
@@ -49,7 +49,7 @@
         android:layout_width="match_parent"
         android:layout_height="48dp"
         android:layout_marginBottom="12dp"
-        android:text="停止畫面擷取測試"
+        android:text="停止 ZeroFG 補幀"
         android:textSize="14sp" />
 
     <Button
