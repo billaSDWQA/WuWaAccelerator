@@ -61,6 +61,9 @@ internal class RestoreRetryScheduler(
     }
 
     private fun runAttempt(token: Long) {
+        val shouldRun = synchronized(lock) { token == generation && pending }
+        if (!shouldRun) return
+
         val restored = runCatching { retry() }.getOrDefault(false)
         synchronized(lock) {
             if (token != generation || !pending) return
