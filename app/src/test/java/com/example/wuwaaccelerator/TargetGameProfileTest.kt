@@ -52,7 +52,7 @@ class TargetGameProfileTest {
         assertNull(TargetGameProfile.parseShellPackageUid("package:com.kurogame.wutheringwaves.samsung uid:0"))
         assertNull(
             TargetGameProfile.parseShellPackageUid(
-                "package:com.kurogame.wutheringwaves.samsung uid:10123\\n" +
+                "package:com.kurogame.wutheringwaves.samsung uid:10123\n" +
                     "package:com.kurogame.wutheringwaves.samsung uid:10124"
             )
         )
