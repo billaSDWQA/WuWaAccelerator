@@ -7,15 +7,34 @@ android {
     compileSdk {
         version = release(36)
     }
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "com.example.wuwaaccelerator"
-        minSdk = 26
+        minSdk = 29
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.0.5"
+        versionCode = 16
+        versionName = "1.0.6-a55-zerofg"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags += listOf("-std=c++20")
+                arguments += listOf("-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     buildFeatures {
