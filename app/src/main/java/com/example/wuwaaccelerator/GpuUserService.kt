@@ -41,6 +41,9 @@ class GpuUserService : IAcceleratorService.Stub() {
         private const val UNKNOWN_LIMIT = 3
         private const val EXIT_LIMIT = 2
         private const val CAPTURE_STOP_TIMEOUT_MS = 2500L
+        // A55 panel is ~2.5 MP; cap capture buffers to avoid caller-triggered
+        // oversized allocations and keep the privileged capture rate bounded.
+        private const val MAX_CAPTURE_PIXELS = 4_194_304L
     }
 
     private val lock = Any()
@@ -199,8 +202,12 @@ class GpuUserService : IAcceleratorService.Stub() {
             screenCaptureStatus = "拒絕擷取：UserService UID=$callerUid，不是 Shizuku shell UID 2000"
             return false
         }
-        if (targetUid <= 0 || width !in 1..4096 || height !in 1..4096 || maxFps !in 1..120) {
-            screenCaptureStatus = "擷取參數無效：targetUid=$targetUid size=$width x $height fps=$maxFps"
+        val pixelCount = width.toLong() * height.toLong()
+        if (targetUid <= 0 || width !in 1..4096 || height !in 1..4096 ||
+            pixelCount !in 1L..MAX_CAPTURE_PIXELS || maxFps !in 1..60
+        ) {
+            screenCaptureStatus =
+                "擷取參數超出安全範圍：targetUid=$targetUid size=$width x $height pixels=$pixelCount fps=$maxFps"
             return false
         }
 
