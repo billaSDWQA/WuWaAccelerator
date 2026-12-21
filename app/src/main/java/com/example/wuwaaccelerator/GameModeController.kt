@@ -1,6 +1,10 @@
 package com.example.wuwaaccelerator
 
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
 
 internal data class GameModeResult(val success: Boolean, val message: String)
@@ -84,13 +88,44 @@ internal class GameModeController(
     }
 
     private fun writeState(mode: String): Boolean = runCatching {
+        if (mode != "standard" && mode != "performance") return false
         val parent = stateFile.parentFile ?: return false
         if (!parent.exists() && !parent.mkdirs()) return false
+        if (!restrictToOwner(parent, directory = true)) return false
         val temp = File(parent, stateFile.name + ".tmp")
-        temp.writeText(mode)
-        if (!temp.renameTo(stateFile)) return false
-        stateFile.readText().trim() == mode
+        if (temp.exists() && !temp.delete()) return false
+        FileOutputStream(temp).use {
+            it.write(mode.toByteArray(StandardCharsets.UTF_8))
+            it.flush()
+            it.fd.sync()
+        }
+        if (!restrictToOwner(temp, directory = false)) {
+            temp.delete()
+            return false
+        }
+        if (temp.readText(StandardCharsets.UTF_8).trim() != mode) {
+            temp.delete()
+            return false
+        }
+        Files.move(
+            temp.toPath(),
+            stateFile.toPath(),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING
+        )
+        if (!restrictToOwner(stateFile, directory = false)) return false
+        stateFile.readText(StandardCharsets.UTF_8).trim() == mode
     }.getOrDefault(false)
+
+    private fun restrictToOwner(file: File, directory: Boolean): Boolean {
+        file.setReadable(false, false)
+        file.setWritable(false, false)
+        file.setExecutable(false, false)
+        val readable = file.setReadable(true, true)
+        val writable = file.setWritable(true, true)
+        val executable = !directory || file.setExecutable(true, true)
+        return readable && writable && executable
+    }
 
     private fun runCommand(args: List<String>): String? = runner(args, commandTimeoutMs)
 
