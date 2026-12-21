@@ -31,4 +31,31 @@ class TargetGameProfileTest {
     fun convertsPackageLookupFailureToNull() {
         assertNull(TargetGameProfile.resolveUid { throw IllegalStateException("not installed") })
     }
+    @Test
+    fun parsesOnlyExactSamsungStorePackageUid() {
+        assertEquals(
+            10123,
+            TargetGameProfile.parseShellPackageUid(
+                "package:com.kurogame.wutheringwaves.samsung uid:10123"
+            )
+        )
+        assertNull(
+            TargetGameProfile.parseShellPackageUid(
+                "package:com.kurogame.wutheringwaves.samsung.global uid:10123"
+            )
+        )
+    }
+
+    @Test
+    fun rejectsMissingInvalidOrAmbiguousShellUid() {
+        assertNull(TargetGameProfile.parseShellPackageUid(null))
+        assertNull(TargetGameProfile.parseShellPackageUid("package:com.kurogame.wutheringwaves.samsung uid:0"))
+        assertNull(
+            TargetGameProfile.parseShellPackageUid(
+                "package:com.kurogame.wutheringwaves.samsung uid:10123\\n" +
+                    "package:com.kurogame.wutheringwaves.samsung uid:10124"
+            )
+        )
+    }
+
 }
