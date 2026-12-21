@@ -1,6 +1,7 @@
 package com.example.wuwaaccelerator
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
@@ -273,6 +274,13 @@ class MainActivity : AppCompatActivity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             showStatus("需要通知權限才能顯示持續運作指示；授權後請再次啟動 ZeroFG")
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATION_PERMISSION)
+            return
+        }
+        val notificationManager = getSystemService(NotificationManager::class.java)
+        if (!notificationManager.areNotificationsEnabled() ||
+            notificationManager.getNotificationChannel("wuwa_zerofg_session")?.importance == NotificationManager.IMPORTANCE_NONE
+        ) {
+            showStatus("ZeroFG 通知目前被系統停用；請先開啟應用程式與 ZeroFG 通知頻道")
             return
         }
 
