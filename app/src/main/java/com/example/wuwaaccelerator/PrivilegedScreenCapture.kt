@@ -58,8 +58,8 @@ internal class PrivilegedScreenCapture(
         val screenshotClass = Class.forName("$className\$ScreenshotHardwareBuffer")
 
         val builder = newBuilder(className, builderClass)
-        invokeSetter(builderClass, builder, "setSize", width, height)
-        invokeSetter(builderClass, builder, "setPixelFormat", PixelFormat.RGBA_8888)
+        invokeRequiredSetter(builderClass, builder, "setSize", width, height)
+        invokeRequiredSetter(builderClass, builder, "setPixelFormat", PixelFormat.RGBA_8888)
         if (!setUid(builderClass, builder, uid)) {
             throw NoSuchMethodException("$className Builder has no usable setUid(int|long); refusing unfiltered capture")
         }
@@ -137,11 +137,15 @@ internal class PrivilegedScreenCapture(
         return false
     }
 
-    private fun invokeSetter(cls: Class<*>, target: Any, name: String, vararg values: Int) {
+    private fun invokeRequiredSetter(cls: Class<*>, target: Any, name: String, vararg values: Int) {
         val method = allMethods(cls).firstOrNull { m ->
             m.name == name && m.parameterTypes.size == values.size &&
-                m.parameterTypes.all { it == Int::class.javaPrimitiveType || it == Int::class.javaObjectType }
-        }?.accessible() ?: return
+                m.parameterTypes.all {
+                    it == Int::class.javaPrimitiveType || it == Int::class.javaObjectType
+                }
+        }?.accessible() ?: throw NoSuchMethodException(
+            "${cls.name}.$name(${values.joinToString { "int" }})"
+        )
         method.invoke(target, *values.map { it as Any }.toTypedArray())
     }
 
