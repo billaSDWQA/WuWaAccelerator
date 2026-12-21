@@ -131,4 +131,8 @@ jobs:
             adb shell pm path moe.shizuku.privileged.api
             # Shizuku 13.6.0 starts from its installed nativeLibraryDir, not start.sh.
             adb shell 'set -eu; apk_path=$(pm path moe.shizuku.privileged.api | head -n 1 | cut -d: -f2-); app_dir=${apk_path%/*}; starter=$(find "$app_dir/lib" -type f -name libshizuku.so 2>/dev/null | head -n 1); test -n "$starter"; test -x "$starter"; echo "Starting Shizuku from $starter"; "$starter" --apk="$apk_path"'
+            # Install the target APK first so the test can grant Shizuku's dangerous API permission.
+            ./gradlew --no-daemon :app:assembleDebug --stacktrace
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb shell pm grant com.example.wuwaaccelerator moe.shizuku.manager.permission.API_V23
             ./gradlew --no-daemon :app:connectedDebugAndroidTest --stacktrace
