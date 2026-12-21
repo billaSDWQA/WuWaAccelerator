@@ -740,25 +740,42 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        showStatus("正在停止擷取、停止 ZeroFG、停止加速並還原原始 Game Mode…")
-        stopZeroFgPipeline(remote, removeOverlay = true) {
-            thread(name = "WuWa-Service-Stop") {
-                val restored = runCatching { remote.stopAndRestore() }.getOrDefault(false)
-                val currentStatus = runCatching { remote.getStatus() }
-                    .getOrElse { "無法讀取還原結果：" + it.message }
+        showStatus("正在要求 Shizuku 停止控制、停止擷取並還原所有系統設定…")
+        thread(name = "WuWa-Service-Stop") {
+            // Serialize against startScreenCapture(). UserService restores system
+            // settings even when its capture worker cannot exit before timeout.
+            val restored = synchronized(zeroFgCaptureLifecycleLock) {
+                runCatching { remote.stopAndRestore() }.getOrDefault(false)
+            }
+            val currentStatus = runCatching { remote.getStatus() }
+                .getOrElse { "無法讀取還原結果：" + it.message }
+            val captureStatus = runCatching { remote.getScreenCaptureStatus() }
+                .getOrElse { "無法讀取擷取狀態：" + it.message }
 
-                runOnUiThread {
-                    showStatus(currentStatus)
-                    if (restored) {
+            runOnUiThread {
+                if (restored) {
+                    // stopAndRestore() returning true guarantees the Shizuku worker
+                    // and all in-flight Binder callbacks have exited. Only now may
+                    // the native Vulkan context and output Surface be destroyed.
+                    zeroFgCaptureStarted = false
+                    zeroFgCaptureStarting = false
+                    stopZeroFgPipeline(remote = null, removeOverlay = true) {
+                        showStatus("$currentStatus；$captureStatus；ZeroFG 原生資源已安全釋放")
                         runCatching {
                             Shizuku.unbindUserService(userServiceArgs, serviceConnection, true)
                         }
                         acceleratorService = null
                         serviceBound = false
                         bindingInProgress = false
-                    } else {
-                        showStatus("$currentStatus；尚未確認完整停止。若狀態顯示系統設定自動重試，請稍後重新整理；若擷取回呼仍未退出，請重新連線後再次按停止")
                     }
+                } else {
+                    // System settings restoration was attempted independently of
+                    // capture shutdown. Keep native resources and the UserService
+                    // alive until the callback is confirmed to have exited.
+                    showStatus(
+                        "$currentStatus；$captureStatus；尚未確認完整停止，已保留 ZeroFG 原生資源。" +
+                            "若系統設定仍待還原，UserService 會自動重試；擷取退出後請再次按停止"
+                    )
                 }
             }
         }
