@@ -404,7 +404,10 @@ class MainActivity : AppCompatActivity() {
                     NativeBridge.setOutputSurface(surface, width, height)
                 }
             }.onFailure {
-                showStatus("ZeroFG 輸出 Surface 更新失敗：" + it.message)
+                val message = "ZeroFG 輸出 Surface 更新失敗：" + it.message
+                stopZeroFgPipeline(remote, removeOverlay = true) {
+                    showStatus(message)
+                }
             }
             return
         }
@@ -498,6 +501,7 @@ class MainActivity : AppCompatActivity() {
                     setZeroFgControlsEnabled(false)
                     stopZeroFgForegroundService()
                     synchronized(zeroFgNativeLock) {
+                        runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
                         runCatching { NativeBridge.destroyContext() }
                     }
                     zeroFgWidth = 0
@@ -519,7 +523,10 @@ class MainActivity : AppCompatActivity() {
                         }
                     }.onFailure {
                         zeroFgReady = false
-                        showStatus("ZeroFG 新 Surface 接管失敗：" + it.message)
+                        val message = "ZeroFG 新 Surface 接管失敗：" + it.message
+                        stopZeroFgPipeline(remote, removeOverlay = true) {
+                            showStatus(message)
+                        }
                         return@runOnUiThread
                     }
                 }
@@ -625,8 +632,14 @@ class MainActivity : AppCompatActivity() {
                 .getOrDefault("無法讀取擷取狀態")
             runOnUiThread {
                 if (generation == zeroFgGeneration) {
-                    if (!started) stopZeroFgForegroundService()
-                    showStatus(if (started) "ZeroFG 已連接 Shizuku；$detail" else "無法啟動 Shizuku 擷取：$detail")
+                    if (started) {
+                        showStatus("ZeroFG 已連接 Shizuku；$detail")
+                    } else {
+                        val message = "無法啟動 Shizuku 擷取：$detail"
+                        stopZeroFgPipeline(remote, removeOverlay = true) {
+                            showStatus(message)
+                        }
+                    }
                 }
             }
         }
