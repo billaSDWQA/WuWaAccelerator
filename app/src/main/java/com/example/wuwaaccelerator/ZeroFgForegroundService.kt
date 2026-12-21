@@ -30,6 +30,14 @@ class ZeroFgForegroundService : Service() {
         }.onFailure {
             Log.e(TAG, "Unable to enter ZeroFG foreground state", it)
         }.isSuccess
+
+        // startForegroundService() only confirms that Android accepted the request.
+        // Tell the Activity whether this service actually entered foreground state.
+        sendBroadcast(
+            Intent(ACTION_PROMOTION_RESULT)
+                .setPackage(packageName)
+                .putExtra(EXTRA_PROMOTED, promoted)
+        )
         if (!promoted) stopSelf(startId)
         return START_NOT_STICKY
     }
@@ -71,6 +79,10 @@ class ZeroFgForegroundService : Service() {
     }
 
     companion object {
+        const val ACTION_PROMOTION_RESULT =
+            "com.example.wuwaaccelerator.action.ZERO_FG_FOREGROUND_PROMOTION_RESULT"
+        const val EXTRA_PROMOTED = "extra_foreground_promoted"
+
         private const val TAG = "ZeroFgForegroundService"
         private const val CHANNEL_ID = "wuwa_zerofg_session"
         private const val NOTIFICATION_ID = 4107
