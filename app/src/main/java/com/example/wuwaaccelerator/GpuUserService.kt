@@ -121,16 +121,16 @@ class GpuUserService : IAcceleratorService.Stub() {
             status = "上次停止後仍有系統設定待還原；完成自動還原前拒絕重新啟動"
             return@synchronized false
         }
+        if (monitoring) {
+            status = "Game Mode 控制已啟動；等待鳴潮前景"
+            return@synchronized true
+        }
         val captureStillAlive = synchronized(screenCaptureLock) {
             screenCaptureThread?.isAlive == true
         }
         if (captureStillAlive) {
             status = "先前擷取回呼仍在執行；拒絕啟動新的監控工作"
             return@synchronized false
-        }
-        if (monitoring) {
-            status = "Game Mode 控制已啟動；等待鳴潮前景"
-            return@synchronized true
         }
         val uid = Process.myUid()
         if (uid != SHELL_UID && uid != ROOT_UID) {
@@ -240,7 +240,7 @@ class GpuUserService : IAcceleratorService.Stub() {
         if (restore.success) {
             boostActive = false
             adaptiveHysteresis.reset()
-            status = "停止後自動重試已確認還原所有系統設定；${restore.message}"
+            status = "自動還原重試已確認還原所有系統設定；${restore.message}"
         } else {
             status = "停止後自動重試仍未完成；${restore.message}；5 秒後再次重試"
         }
