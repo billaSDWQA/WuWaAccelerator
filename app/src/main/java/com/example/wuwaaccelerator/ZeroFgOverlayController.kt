@@ -1,6 +1,5 @@
 package com.example.wuwaaccelerator
 
-import android.content.Context
 import android.graphics.PixelFormat
 import android.view.Gravity
 import android.view.Surface
@@ -9,17 +8,17 @@ import android.view.SurfaceView
 import android.view.WindowManager
 
 /**
- * Full-screen non-interactive surface. The game continues receiving touch input.
+ * Full-screen trusted accessibility surface; it does not consume game touches.
  */
 internal class ZeroFgOverlayController(
-    context: Context,
+    service: ZeroFgAccessibilityService,
     private val onSurfaceChanged: (Surface, Int, Int) -> Unit,
     private val onSurfaceDestroyed: () -> Unit
 ) : SurfaceHolder.Callback {
 
     private val windowManager =
-        context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val surfaceView = SurfaceView(context)
+        service.getSystemService(ZeroFgAccessibilityService.WINDOW_SERVICE) as WindowManager
+    private val surfaceView = SurfaceView(service)
     private var attached = false
     private var closed = false
 
@@ -40,7 +39,7 @@ internal class ZeroFgOverlayController(
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 flags,
                 PixelFormat.TRANSLUCENT
             ).apply {

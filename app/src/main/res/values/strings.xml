@@ -1,3 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">鳴潮順滑加速器</string>
+    <string name="app_name">WuWa Accelerator</string>
+    <string name="zero_fg_accessibility_service">WuWa ZeroFG 觸控穿透服務</string>
 </resources>

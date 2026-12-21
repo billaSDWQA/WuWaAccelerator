@@ -2,8 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-
     <queries>
         <package android:name="com.kurogame.wutheringwaves.samsung" />
 
@@ -31,6 +29,18 @@
         </activity>
 
         <!-- 👇 這是我們新加的 Shizuku Provider，絕對不能漏 -->
+        <service
+            android:name=".ZeroFgAccessibilityService"
+            android:exported="true"
+            android:label="@string/zero_fg_accessibility_service"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/zero_fg_accessibility_service" />
+        </service>
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"

@@ -2,7 +2,6 @@ package com.example.wuwaaccelerator
 
 import android.content.ComponentName
 import android.content.Intent
-import android.net.Uri
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Point
@@ -212,14 +211,10 @@ class MainActivity : AppCompatActivity() {
             connectAndStart()
             return
         }
-        if (!Settings.canDrawOverlays(this)) {
-            showStatus("請先允許「顯示在其他應用程式上層」，返回後再次啟動 ZeroFG")
-            startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-            )
+        val accessibility = ZeroFgAccessibilityService.current()
+        if (accessibility == null) {
+            showStatus("請先到無障礙設定啟用「WuWa ZeroFG 觸控穿透服務」，返回後再次啟動")
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             return
         }
 
@@ -234,7 +229,7 @@ class MainActivity : AppCompatActivity() {
         stopZeroFgPipeline()
         capturedFrames.set(0)
         val overlay = ZeroFgOverlayController(
-            context = this,
+            service = accessibility,
             onSurfaceChanged = { surface, width, height ->
                 onZeroFgSurfaceChanged(remote, targetUid, TargetGameProfile.PACKAGE_NAME, surface, width, height)
             },
