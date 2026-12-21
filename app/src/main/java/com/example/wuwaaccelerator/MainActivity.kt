@@ -275,7 +275,7 @@ class MainActivity : AppCompatActivity() {
 
         // Start while this explicit user action still allows foreground-service launch.
         startZeroFgForegroundService()
-        stopZeroFgPipeline(remote, removeOverlay = true) {
+        stopZeroFgPipeline(remote, removeOverlay = true, stopNotification = false) {
             val activeAccessibility = ZeroFgAccessibilityService.current() ?: accessibility
             showZeroFgOverlay(activeAccessibility, remote, targetUid)
         }
@@ -521,7 +521,6 @@ class MainActivity : AppCompatActivity() {
 
                 zeroFgReady = true
                 setZeroFgControlsEnabled(true)
-                startZeroFgForegroundService()
                 startNativeShizukuCapture(
                     remote, targetUid, gamePackage, initWidth, initHeight, generation
                 )
@@ -632,6 +631,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopZeroFgPipeline(
         remote: IAcceleratorService? = acceleratorService,
         removeOverlay: Boolean = true,
+        stopNotification: Boolean = true,
         onStopped: (() -> Unit)? = null
     ) {
         val generation = ++zeroFgGeneration
@@ -678,7 +678,7 @@ class MainActivity : AppCompatActivity() {
                 zeroFgHeight = 0
 
                 if (removeOverlay) {
-                    stopZeroFgForegroundService()
+                    if (stopNotification) stopZeroFgForegroundService()
                     // Keep the stopping guard active while close() invokes surfaceDestroyed().
                     zeroFgOverlay?.close()
                     zeroFgOverlay = null
