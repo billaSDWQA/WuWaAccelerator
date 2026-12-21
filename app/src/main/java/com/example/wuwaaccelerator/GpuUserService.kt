@@ -55,6 +55,7 @@ class GpuUserService : IAcceleratorService.Stub() {
     private val restoreRetryScheduler = RestoreRetryScheduler(
         scheduler, RESTORE_RETRY_INTERVAL_MS, ::retryRestoreAfterStop
     )
+    private val restoreOperationGate = RestoreOperationGate()
     private val gpuLoadSampler = GpuLoadSampler()
     private val directory = File("/data/local/tmp/WuWaAccelerator")
     private val backup = File(directory, "gpu-state-v2")
@@ -112,8 +113,19 @@ class GpuUserService : IAcceleratorService.Stub() {
             status = "UserService 正在銷毀；拒絕重新啟動效能控制"
             return@synchronized false
         }
+        if (restoreOperationGate.isActive()) {
+            status = "停止／還原流程尚未完成；拒絕啟動新的監控工作"
+            return@synchronized false
+        }
         if (restoreRetryScheduler.isPending()) {
             status = "上次停止後仍有系統設定待還原；完成自動還原前拒絕重新啟動"
+            return@synchronized false
+        }
+        val captureStillAlive = synchronized(screenCaptureLock) {
+            screenCaptureThread?.isAlive == true
+        }
+        if (captureStillAlive) {
+            status = "先前擷取回呼仍在執行；拒絕啟動新的監控工作"
             return@synchronized false
         }
         if (monitoring) {
@@ -160,38 +172,49 @@ class GpuUserService : IAcceleratorService.Stub() {
     }
 
     override fun stopAndRestore(): Boolean {
-        // Stop policy decisions before waiting for a possibly slow capture callback.
-        synchronized(lock) {
-            monitoring = false
-            future?.cancel(false)
-            future = null
-            gameModeWatchdogFuture?.cancel(false)
-            gameModeWatchdogFuture = null
-            gameSeenForeground = false
-            stopGameTelemetry()
-        }
-        val captureStopped = stopScreenCapture()
-        return synchronized(lock) {
-            val restore = restoreSystemSettingsLocked()
-            val fullyStopped = restore.success && captureStopped
-            if (restore.success) {
-                restoreRetryScheduler.cancel()
-                boostActive = false
-                adaptiveHysteresis.reset()
-                status = if (captureStopped) {
-                    "已停止；${restore.message}"
-                } else {
-                    "系統設定已還原，但擷取回呼尚未退出；ZeroFG 原生資源必須保留"
-                }
-            } else {
-                val retryScheduled = !destroyRequested && restoreRetryScheduler.schedule()
-                status = "還原未完成；${restore.message}" + if (retryScheduled) {
-                    "；已排定每 5 秒自動重試；備份會保留至讀回確認"
-                } else {
-                    "；自動重試未能排定，備份保留"
-                }
+        if (!restoreOperationGate.tryBegin()) {
+            synchronized(lock) {
+                status = "已有停止／還原流程正在執行；拒絕重複操作"
             }
-            fullyStopped
+            return false
+        }
+
+        try {
+            // Stop policy decisions before waiting for a possibly slow capture callback.
+            synchronized(lock) {
+                monitoring = false
+                future?.cancel(false)
+                future = null
+                gameModeWatchdogFuture?.cancel(false)
+                gameModeWatchdogFuture = null
+                gameSeenForeground = false
+                stopGameTelemetry()
+            }
+            val captureStopped = stopScreenCapture()
+            return synchronized(lock) {
+                val restore = restoreSystemSettingsLocked()
+                val fullyStopped = restore.success && captureStopped
+                if (restore.success) {
+                    restoreRetryScheduler.cancel()
+                    boostActive = false
+                    adaptiveHysteresis.reset()
+                    status = if (captureStopped) {
+                        "已停止；${restore.message}"
+                    } else {
+                        "系統設定已還原，但擷取回呼尚未退出；ZeroFG 原生資源必須保留"
+                    }
+                } else {
+                    val retryScheduled = !destroyRequested && restoreRetryScheduler.schedule()
+                    status = "還原未完成；${restore.message}" + if (retryScheduled) {
+                        "；已排定每 5 秒自動重試；備份會保留至讀回確認"
+                    } else {
+                        "；自動重試未能排定，備份保留"
+                    }
+                }
+                fullyStopped
+            }
+        } finally {
+            restoreOperationGate.finish()
         }
     }
 
@@ -475,13 +498,17 @@ class GpuUserService : IAcceleratorService.Stub() {
                     } else if (gameSeenForeground && foreground.packageName != null) {
                         monitoring = false
                         gameSeenForeground = false
-                        val restored = gameModeController.restore()
-                        val fpsRestored = gameFpsController.restore()
-                        val displayRestored = displayRefreshRateController.restore()
-                        status = if (restored.success && fpsRestored.success && displayRestored.success) {
-                            "鳴潮已離開前景；${restored.message}；${fpsRestored.message}；${displayRestored.message}"
+                        stopGameTelemetry()
+                        val restore = restoreSystemSettingsLocked()
+                        if (restore.success) {
+                            restoreRetryScheduler.cancel()
+                            boostActive = false
+                            adaptiveHysteresis.reset()
+                            status = "鳴潮已離開前景；已確認還原所有系統設定；${restore.message}"
                         } else {
-                            "鳴潮已離開前景，但系統設定還原未完成；Game Mode：" + restored.message + "；FPS：" + fpsRestored.message + "；螢幕：" + displayRestored.message
+                            val retryScheduled = !destroyRequested && restoreRetryScheduler.schedule()
+                            status = "鳴潮已離開前景，但系統設定還原未完成；${restore.message}" +
+                                if (retryScheduled) "；已排定每 5 秒自動重試" else "；自動重試未能排定，備份保留"
                         }
                         gameModeWatchdogFuture?.cancel(false)
                         gameModeWatchdogFuture = null
