@@ -274,7 +274,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Start while this explicit user action still allows foreground-service launch.
-        startZeroFgForegroundService()
+        if (!startZeroFgForegroundService()) {
+            showStatus("無法啟動 ZeroFG 常駐通知服務；已中止補幀啟動，避免無通知背景執行")
+            return
+        }
         stopZeroFgPipeline(remote, removeOverlay = true, stopNotification = false) {
             val activeAccessibility = ZeroFgAccessibilityService.current() ?: accessibility
             showZeroFgOverlay(activeAccessibility, remote, targetUid)
@@ -347,11 +350,13 @@ class MainActivity : AppCompatActivity() {
         return (1_000_000_000.0 / refreshRate.toDouble()).toLong()
     }
 
-    private fun startZeroFgForegroundService() {
-        runCatching {
+    private fun startZeroFgForegroundService(): Boolean {
+        return runCatching {
             startForegroundService(Intent(this, ZeroFgForegroundService::class.java))
-        }.onFailure {
+            true
+        }.getOrElse {
             showStatus("無法啟動 ZeroFG 常駐通知：" + it.message)
+            false
         }
     }
 
