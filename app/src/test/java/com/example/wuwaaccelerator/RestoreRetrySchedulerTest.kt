@@ -10,6 +10,13 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class RestoreRetrySchedulerTest {
+    private fun awaitRetryCompletion(retry: RestoreRetryScheduler) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (retry.isPending() && System.nanoTime() < deadline) {
+            Thread.sleep(5L)
+        }
+    }
+
     @Test
     fun retriesUntilRestoreSucceedsThenStops() {
         val executor = Executors.newSingleThreadScheduledExecutor()
@@ -27,6 +34,7 @@ class RestoreRetrySchedulerTest {
         try {
             assertTrue(retry.schedule())
             assertTrue("restore retry should eventually succeed", succeeded.await(2, TimeUnit.SECONDS))
+            awaitRetryCompletion(retry)
             assertFalse(retry.isPending())
             assertEquals(3, attempts.get())
         } finally {
@@ -96,6 +104,7 @@ class RestoreRetrySchedulerTest {
         try {
             assertTrue(retry.schedule())
             assertTrue("retry should continue after callback exception", succeeded.await(2, TimeUnit.SECONDS))
+            awaitRetryCompletion(retry)
             assertEquals(2, attempts.get())
             assertFalse(retry.isPending())
         } finally {
