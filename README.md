@@ -50,6 +50,15 @@ Samsung Galaxy Store 鳴潮（唯一支援目標）
 - Performance mode 開啟；HDR、強制 FP16、CPU／NPU／GPU 空間超解析先關閉，先驗證最小補幀管線。
 - 這些是第一輪相容性基準，不代表 A55 最佳設定。後續需比較 30／45／60 FPS 擷取、2×／3× 倍率、佇列深度、解析度、GPU 負載與溫度；不可只看生成 FPS。
 
+### 即時控制、節奏與背景通知
+
+- **2×／3×／4× 熱切換：** 透過 ZeroFG 原生 `setMultiplier()` 更新倍率，不需要重建 Vulkan context。初始基準仍是 2×；3×／4× 需要在 A55 實測穩定性與發熱。
+- **Anime Mode：** 可在補幀執行期間切換，針對拍一／拍二／拍三等重複畫格節奏；一般 3D 遊戲可保持關閉。
+- **畫面節奏：** 輸出 pacing cap 初始設為 60 Hz，VSync 週期依目前 Android 顯示器刷新率提供；Shizuku 擷取時間戳僅作為 pacing hint，不取代畫面來源。
+- **HUD 診斷：** 分開顯示擷取回呼數、像素內容不同的獨立畫面數、生成影格數、實際呈現數、原生佇列等待及擷取至呈現平均延遲。擷取回呼數不等於遊戲真實 FPS。
+- **原生診斷：** App 啟動時嘗試啟用原生 crash／log 記錄，檔案位於 App 私有目錄 `zerofg_native_crash.txt` 與 `zerofg_native.log`。
+- **常駐通知：** 使用 Android `specialUse` Foreground Service 顯示 ZeroFG session 狀態；通知權限只在使用者按下開始補幀時詢問。若通知權限遭拒，Android 仍可能在系統的前景服務管理介面顯示該服務，但通知抽屜不一定顯示一般通知。
+
 ### 尚待 SM-A5560 實機驗證
 
 - One UI 上 UID-filtered ScreenCapture 隱藏 API 是否可用，以及連續擷取是否穩定。
