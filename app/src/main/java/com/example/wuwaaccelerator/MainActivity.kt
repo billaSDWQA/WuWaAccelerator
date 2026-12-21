@@ -1,5 +1,6 @@
 package com.example.wuwaaccelerator
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
@@ -7,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.Point
 import android.hardware.HardwareBuffer
 import android.os.Bundle
+import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import android.view.Surface
@@ -25,6 +27,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val REQUEST_SHIZUKU_PERMISSION = 1207
+        private const val REQUEST_NOTIFICATION_PERMISSION = 1208
     }
 
     private lateinit var statusView: TextView
@@ -119,6 +122,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATION_PERMISSION)
+        }
         runCatching {
             NativeBridge.initCrashReporter(
                 "${filesDir.absolutePath}/zerofg_native_crash.txt",
@@ -337,6 +344,18 @@ class MainActivity : AppCompatActivity() {
         return (1_000_000_000.0 / refreshRate.toDouble()).toLong()
     }
 
+    private fun startZeroFgForegroundService() {
+        runCatching {
+            startForegroundService(Intent(this, ZeroFgForegroundService::class.java))
+        }.onFailure {
+            showStatus("無法啟動 ZeroFG 常駐通知：" + it.message)
+        }
+    }
+
+    private fun stopZeroFgForegroundService() {
+        runCatching { stopService(Intent(this, ZeroFgForegroundService::class.java)) }
+    }
+
     private fun setZeroFgControlsEnabled(enabled: Boolean) {
         findViewById<Button>(R.id.btn_multiplier_2).isEnabled = enabled
         findViewById<Button>(R.id.btn_multiplier_3).isEnabled = enabled
@@ -498,6 +517,7 @@ class MainActivity : AppCompatActivity() {
 
                 zeroFgReady = true
                 setZeroFgControlsEnabled(true)
+                startZeroFgForegroundService()
                 startNativeShizukuCapture(
                     remote, targetUid, gamePackage, initWidth, initHeight, generation
                 )
@@ -594,6 +614,7 @@ class MainActivity : AppCompatActivity() {
                 .getOrDefault("無法讀取擷取狀態")
             runOnUiThread {
                 if (generation == zeroFgGeneration) {
+                    if (!started) stopZeroFgForegroundService()
                     showStatus(if (started) "ZeroFG 已連接 Shizuku；$detail" else "無法啟動 Shizuku 擷取：$detail")
                 }
             }
@@ -653,6 +674,7 @@ class MainActivity : AppCompatActivity() {
                 zeroFgHeight = 0
 
                 if (removeOverlay) {
+                    stopZeroFgForegroundService()
                     // Keep the stopping guard active while close() invokes surfaceDestroyed().
                     zeroFgOverlay?.close()
                     zeroFgOverlay = null
