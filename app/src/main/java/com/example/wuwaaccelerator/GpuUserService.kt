@@ -88,6 +88,8 @@ class GpuUserService : IAcceleratorService.Stub() {
     @Volatile private var screenCaptureRunning = false
     @Volatile private var screenCaptureThread: Thread? = null
     @Volatile private var screenCaptureStatus = "螢幕擷取尚未啟動"
+    @Volatile private var destroyRequested = false
+    @Volatile private var destroyRestoreComplete = false
 
     private data class BackupState(
         val fingerprint: String,
@@ -173,6 +175,10 @@ class GpuUserService : IAcceleratorService.Stub() {
         maxFps: Int,
         callback: IScreenCaptureCallback
     ): Boolean {
+        if (destroyRequested) {
+            screenCaptureStatus = "UserService 正在銷毀；拒絕啟動新的擷取工作"
+            return false
+        }
         val callerUid = Process.myUid()
         if (callerUid != SHELL_UID && callerUid != ROOT_UID) {
             screenCaptureStatus = "拒絕擷取：UserService UID=$callerUid，不是 Shizuku shell UID 2000"
@@ -242,13 +248,15 @@ class GpuUserService : IAcceleratorService.Stub() {
                 } else {
                     "Shizuku 擷取已停止；沒有成功取得畫面"
                 }
-                synchronized(screenCaptureLock) {
+                val shouldExit = synchronized(screenCaptureLock) {
                     screenCaptureRunning = false
                     if (screenCaptureThread === Thread.currentThread()) {
                         screenCaptureThread = null
                     }
                     screenCaptureStatus = finalStatus
+                    destroyRequested && destroyRestoreComplete
                 }
+                if (shouldExit) System.exit(0)
             }
         }, "WuWa-Shizuku-ScreenCapture").apply {
             isDaemon = true
@@ -308,10 +316,8 @@ class GpuUserService : IAcceleratorService.Stub() {
 
 
     override fun destroy() {
-        if (!stopScreenCapture()) {
-            screenCaptureStatus = "UserService destroy 延後：擷取回呼尚未退出，拒絕提前終止程序"
-            return
-        }
+        destroyRequested = true
+        val captureStopped = stopScreenCapture()
         synchronized(lock) {
             monitoring = false
             future?.cancel(false)
@@ -326,7 +332,15 @@ class GpuUserService : IAcceleratorService.Stub() {
             scheduler.shutdownNow()
             systemQueryExecutor.shutdownNow()
         }
-        System.exit(0)
+        // Restore system state even if a capture callback is still in flight.
+        // Keep this process alive until that callback has safely returned.
+        destroyRestoreComplete = true
+        val captureStillAlive = synchronized(screenCaptureLock) { screenCaptureThread?.isAlive == true }
+        if (captureStopped || !captureStillAlive) {
+            System.exit(0)
+        } else {
+            screenCaptureStatus = "效能設定已還原；等待最後一個擷取回呼安全退出後結束服務"
+        }
     }
 
     private fun scheduleGameModeWatchdogLocked() {
