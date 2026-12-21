@@ -72,3 +72,46 @@ dependencies {
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
 }
+
+
+// The pinned upstream ZeroFG donor is kept as a clean submodule. Apply the
+// audited A55-specific native hardening overlay before any CMake configure
+// task so Android Studio and CI build the same patched source.
+val zeroFgPatchScript = rootProject.file("tools/patch_zero_fg.py")
+val zeroFgSubmodule = rootProject.file("third_party/zeroFG-Android")
+val zeroFgPython = providers.gradleProperty("pythonExecutable").orElse(
+    if (System.getProperty("os.name").lowercase().contains("win")) "python" else "python3"
+)
+
+val applyZeroFgHardening by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Apply the pinned A55 ZeroFG native hardening overlay."
+    inputs.file(zeroFgPatchScript)
+    inputs.property("zeroFgDonorCommit", "866025de4823af4fa0106a2b8e0836ae33273cda")
+    outputs.upToDateWhen { false }
+    commandLine(
+        zeroFgPython.get(),
+        zeroFgPatchScript.absolutePath,
+        "--submodule",
+        zeroFgSubmodule.absolutePath
+    )
+}
+
+tasks.register<Exec>("verifyZeroFgHardening") {
+    group = "verification"
+    description = "Apply and verify all pinned ZeroFG A55 hardening patches."
+    dependsOn(applyZeroFgHardening)
+    commandLine(
+        zeroFgPython.get(),
+        zeroFgPatchScript.absolutePath,
+        "--submodule",
+        zeroFgSubmodule.absolutePath,
+        "--verify"
+    )
+}
+
+tasks.configureEach {
+    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) {
+        dependsOn(applyZeroFgHardening)
+    }
+}

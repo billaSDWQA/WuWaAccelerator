@@ -51,6 +51,12 @@ jobs:
       - name: Run frame-pacing tool tests
         run: python3 -m unittest discover -s tools/frame_pacing -p 'test_*.py' -v
 
+      - name: Test ZeroFG hardening patcher
+        run: python3 -m unittest discover -s tools -p 'test_zero_fg_patcher.py' -v
+
+      - name: Apply and verify ZeroFG native hardening
+        run: bash ./gradlew --no-daemon :app:verifyZeroFgHardening --stacktrace
+
       - name: Run unit tests
         run: bash ./gradlew --no-daemon :app:testDebugUnitTest --stacktrace
 
