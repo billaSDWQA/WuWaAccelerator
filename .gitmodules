@@ -1,0 +1,9 @@
+[submodule "reference/ZeroFG-Android"]
+	path = reference/ZeroFG-Android
+	url = https://github.com/sos19941015/zeroFG-Andriod.git
+[submodule "reference/Bloodframe"]
+	path = reference/Bloodframe
+	url = https://github.com/ducvd89/bloodframe.git
+[submodule "reference/raw_cast"]
+	path = reference/raw_cast
+	url = https://github.com/shiyori/raw_cast.git
