@@ -1,22 +1,13 @@
 *.iml
-.gradle
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
-local.properties
-
-# Additional build and local files
-**/build/
+.gradle/
 .kotlin/
+.idea/
+**/build/
+local.properties
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
 *.jks
 *.keystore
 *.p12
@@ -24,6 +15,8 @@ keystore.properties
 secrets.properties
 .env
 .env.*
-
-# Android Studio IDE files
-/.idea/
+*.bak
+*.apk
+*.aab
+app/libs/*.jar
+app/src/main/assets/*.jar

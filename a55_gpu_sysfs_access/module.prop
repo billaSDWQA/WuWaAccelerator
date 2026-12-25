@@ -1,0 +1,6 @@
+id=a55_gpu_sysfs_access
+name=A55 GPU Sysfs Access
+version=1.0
+versionCode=1
+author=billaSDWQA
+description=Minimal SELinux access for KernelSU GPU devfreq writes; does not disable thermal control.
