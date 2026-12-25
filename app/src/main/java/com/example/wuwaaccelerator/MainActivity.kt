@@ -1,6 +1,7 @@
 package com.example.perfsdkprobe
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
@@ -31,7 +32,7 @@ class MainActivity : Activity() {
             textSize = 24f
         })
         root.addView(TextView(this).apply {
-            text = "Xclipse 530 | Prototype 1.3"
+            text = "Xclipse 530 | Prototype 1.4"
             textSize = 14f
         })
         status = TextView(this).apply {
@@ -60,8 +61,10 @@ class MainActivity : Activity() {
         root.addView(ScrollView(this).apply { addView(logView) },
             LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
-        appendLog("控制方式：KernelSU Root + GPU devfreq min_freq。")
-        appendLog("不修改 max_freq、Governor、GOS 或溫控；不會自動常駐鎖頻。")
+        appendLog("1.4：Boost 啟用時啟動前景服務，避免控制器被一般背景清理。")
+        appendLog("GPU 設定由核心管理；服務只維持控制狀態通知，不會反覆強制寫頻率。")
+        appendLog("不修改 max_freq、Governor、GOS 或溫控。")
+        refreshStatus()
     }
 
     private fun addButton(parent: LinearLayout, label: String, action: () -> Unit) {
@@ -95,12 +98,8 @@ class MainActivity : Activity() {
         busy = true
         status.text = label + "..."
         worker.execute {
-            var result: Pair<Int, String>
-            try {
-                result = runRoot(command)
-            } catch (t: Throwable) {
-                result = -2 to (t.javaClass.simpleName + ": " + t.message)
-            }
+            val result = try { runRoot(command) }
+            catch (t: Throwable) { -2 to (t.javaClass.simpleName + ": " + t.message) }
             runOnUiThread {
                 busy = false
                 val (code, output) = result
@@ -111,6 +110,21 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun startKeepAlive() {
+        val intent = Intent(this, BoostKeepAliveService::class.java)
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+            appendLog("背景前景服務已要求啟動")
+        } catch (t: Throwable) {
+            appendLog("背景服務啟動失敗：" + t.javaClass.simpleName + ": " + t.message)
+        }
+    }
+
+    private fun stopKeepAlive() {
+        stopService(Intent(this, BoostKeepAliveService::class.java))
+        appendLog("背景前景服務已停止")
+    }
+
     private fun refreshStatus() {
         val command = """
             echo ROOT_UID=$(id -u)
@@ -119,20 +133,22 @@ class MainActivity : Activity() {
             echo GPU_MAX=$(cat $gpuDir/max_freq)
             echo GPU_CUR=$(cat $gpuDir/cur_freq)
             echo GPU_GOV=$(cat $gpuDir/governor)
-            echo GPU_LEVELS=$(cat $gpuDir/available_frequencies)
             if [ -f $moduleDir/boost.active ]; then echo BOOST_STATE=ON; else echo BOOST_STATE=OFF; fi
         """.trimIndent()
-        execute("讀取狀態", command)
+        execute("讀取狀態", command) { code, output ->
+            status.text = if (code == 0) output else "讀取失敗：\n$output"
+            if (code == 0 && output.contains("BOOST_STATE=ON")) startKeepAlive()
+            if (code == 0 && output.contains("BOOST_STATE=OFF")) stopKeepAlive()
+        }
     }
 
     private fun setBoost(enable: Boolean) {
         val desired = if (enable) "啟動" else "關閉"
-        val already = if (enable) "BOOST_ALREADY_ON" else "BOOST_ALREADY_OFF"
         val command = if (enable) {
             """
             test -x $moduleDir/action.sh || { echo MODULE_ACTION_MISSING; exit 20; }
             if [ "$(cat $gpuDir/min_freq)" -ge $target ] && [ -f $moduleDir/boost.active ]; then
-              echo $already
+              echo BOOST_ALREADY_ON
             else
               $moduleDir/action.sh
             fi
@@ -141,15 +157,18 @@ class MainActivity : Activity() {
             """
             test -x $moduleDir/action.sh || { echo MODULE_ACTION_MISSING; exit 20; }
             if [ "$(cat $gpuDir/min_freq)" -lt $target ] && [ ! -f $moduleDir/boost.active ]; then
-              echo $already
+              echo BOOST_ALREADY_OFF
             else
               $moduleDir/action.sh
             fi
             """.trimIndent()
         }
         execute(desired + " GPU Boost", command) { code, output ->
-            if (code == 0) refreshStatus()
-            else status.text = desired + "失敗（exit=" + code + "）\n" + output
+            appendLog(desired + "結果：" + output)
+            if (code == 0) {
+                if (enable) startKeepAlive() else stopKeepAlive()
+                refreshStatus()
+            } else status.text = desired + "失敗（exit=" + code + "）\n" + output
         }
     }
 
